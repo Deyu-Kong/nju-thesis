@@ -33,3 +33,6 @@ Thumbs.db
 # 本地草稿（个人笔记、未整理的片段）
 /scratch/
 *.local.tex
+
+# latexmk 中断残留
+*.bcf-SAVE-ERROR

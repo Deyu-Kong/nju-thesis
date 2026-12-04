@@ -53,10 +53,10 @@
   ],
 
   // PDF 预览
-  // 必须用 tab（VS Code 内置 PDF 查看器）。已卸载第三方扩展 tomoki1207.pdf，
-  // 那个扩展 1.2.2 版在 VS Code 1.99 上会把 PDF 打开成一片空白。
-  // 若以后 tab 又白屏，改成 "browser"（默认浏览器打开，最稳）或 "external"（Acrobat）。
-  "latex-workshop.view.pdf.viewer": "tab",
+  // 你这台机器的 VS Code 1.99 内置 PDF 画布（tab 模式）渲染空白，改用浏览器打开（Edge，最稳）。
+  // 想回编辑器内预览，把下行改成 "tab"；如果还是白屏，需要在 ~/.vscode/argv.json
+  // 里打开 "disable-hardware-acceleration": true（关掉 GPU 渲染）后重启 VS Code。
+  "latex-workshop.view.pdf.viewer": "browser",
   "latex-workshop.synctex.afterBuild.enabled": true,
 
   // 把上游模板 clone 排除出「根文件搜索」，避免选错 root file

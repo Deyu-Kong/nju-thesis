@@ -56,6 +56,15 @@
   "latex-workshop.view.pdf.viewer": "tab",
   "latex-workshop.synctex.afterBuild.enabled": true,
 
+  // 把上游模板 clone 排除出「根文件搜索」，避免选错 root file
+  "latex-workshop.latex.search.rootFiles.exclude": [
+    "**/.git/**",
+    "**/_template/**"
+  ],
+
+  // LTeX 只做英法德语法检查，中文论文用不上，关掉避免报错弹窗
+  "ltex.enabled": [],
+
   // 构建完自动清理中间文件（只清杂项，保留 .bbl 与 .pdf）
   "latex-workshop.latex.autoClean.run": "never",
   "latex-workshop.latex.clean.fileTypes": [

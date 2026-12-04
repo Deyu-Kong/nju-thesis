@@ -29,15 +29,15 @@
     title* = {Title Pending},
     % TODO 英文题目
     %
-    author = {姓名},
+    author = {孔德昱},
     author* = {Xing Ming},
     %
     keywords = {关键词一,关键词二,关键词三},
     keywords* = {Keyword One,Keyword Two,Keyword Three},
     %
-    grade = {2022},
+    grade = {2024},
     % TODO 入学年级
-    student-id = {学号},
+    student-id = {502024330024},
     % TODO 学号
     department = {院系},
     department* = {School / Department},
@@ -51,21 +51,21 @@
     %
     % 以下均为研究生项
     %
-    % degree = {工程硕士},
-    % degree* = {Master of Engineering},
+    degree = {工程硕士},
+    degree* = {Master of Engineering},
     % 覆盖默认学位名称
     %
-    % field = {计算机科学与技术},
-    % field* = {Computer Science and Technology},
+    field = {计算机科学与技术},
+    field* = {Computer Science and Technology},
     % 研究领域
     %
     % clc = {TP391},
     % 中图分类号
     %
-    % submit-date = {2027-05-20},
+    submit-date = {2027-05-20},
     % 提交日期；不填则为编译当天
     %
-    % bottom-date = {2027-05-23},
+    bottom-date = {2027-05-23},
     % 封面底部日期
 }
 

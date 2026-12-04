@@ -98,6 +98,348 @@
 }
 
 % -----------------------------------------------------------------------------
+% 2.2 推理内部状态感知与生成质量评估
+% -----------------------------------------------------------------------------
+
+@inproceedings{wang2023selfconsistency,
+  title     = {Self-Consistency Improves Chain of Thought Reasoning in Language Models},
+  author    = {Wang, Xuezhi and Wei, Jason and Schuurmans, Dale and Le, Quoc and Chi, Ed H. and Narang, Sharan and Chowdhery, Aakanksha and Zhou, Denny},
+  booktitle = {International Conference on Learning Representations (ICLR)},
+  year      = {2023}
+}
+
+@article{farquhar2024detecting,
+  title   = {Detecting hallucinations in large language models using semantic entropy},
+  author  = {Farquhar, Sebastian and Kossen, Jannik and Kuhn, Lorenz and Gal, Yarin},
+  journal = {Nature},
+  volume  = {630},
+  pages   = {625--630},
+  year    = {2024}
+}
+
+@online{belrose2023tunedlens,
+  title       = {Eliciting Latent Predictions from Transformers with the Tuned Lens},
+  author      = {Belrose, Nora and Ostrovsky, Igor and McKinney, Lev and Furman, Zach and Smith, Logan and Halawi, Danny and Biderman, Stella and Steinhardt, Jacob},
+  year        = {2023},
+  eprint      = {2303.08112},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.LG},
+  url         = {https://arxiv.org/abs/2303.08112},
+  urldate     = {2026-12-04}
+}
+
+@inproceedings{azaria2023internal,
+  title     = {The Internal State of an {LLM} Knows When It's Lying},
+  author    = {Azaria, Amos and Mitchell, Tom},
+  booktitle = {Findings of the Association for Computational Linguistics: EMNLP 2023},
+  pages     = {967--976},
+  year      = {2023}
+}
+
+@inproceedings{li2023inferencetime,
+  title     = {Inference-Time Intervention: Eliciting Truthful Answers from a Language Model},
+  author    = {Li, Kenneth and Patel, Oam and Vi{\'e}gas, Fernanda and Pfister, Hanspeter and Wattenberg, Martin},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
+  volume    = {36},
+  year      = {2023}
+}
+
+@inproceedings{chen2024inside,
+  title     = {{INSIDE}: {LLMs'} Internal States Retain the Power of Hallucination Detection},
+  author    = {Chen, Chao and Liu, Kai and Chen, Ze and Gu, Yi and Wu, Yue and Tao, Mingyuan and Fu, Zhihang and Ye, Jieping},
+  booktitle = {International Conference on Learning Representations (ICLR)},
+  year      = {2024}
+}
+
+@inproceedings{chuang2024lookback,
+  title     = {Lookback Lens: Detecting and Mitigating Contextual Hallucinations in Large Language Models Using Only Attention Maps},
+  author    = {Chuang, Yung-Sung and Qiu, Linlu and Hsieh, Cheng-Yu and Krishna, Ranjay and Kim, Yoon and Glass, James R.},
+  booktitle = {Proceedings of the 2024 Conference on Empirical Methods in Natural Language Processing (EMNLP)},
+  pages     = {1419--1436},
+  year      = {2024}
+}
+
+@online{kossen2024sep,
+  title       = {Semantic Entropy Probes: Robust and Cheap Hallucination Detection in {LLMs}},
+  author      = {Kossen, Jannik and Han, Jiatong and Razzak, Muhammed and Schut, Lisa and Malik, Shreshth and Gal, Yarin},
+  year        = {2024},
+  eprint      = {2406.15927},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.CL},
+  url         = {https://arxiv.org/abs/2406.15927},
+  urldate     = {2026-12-04}
+}
+
+@inproceedings{zhang2025reasoningknow,
+  title     = {Reasoning Models Know When They're Right: Probing Hidden States for Self-Verification},
+  author    = {Zhang, Anqi and Chen, Yulin and Pan, Jane and Zhao, Chen and Panda, Aurojit and Li, Jinyang and He, He},
+  booktitle = {Conference on Language Modeling (COLM)},
+  year      = {2025}
+}
+
+@online{piotrowski2025lilave,
+  title       = {Lightweight Latent Verifiers for Efficient Meta-Generation Strategies},
+  author      = {Piotrowski, Bartosz and Drzewakowski, Witold and Staniszewski, Konrad and Mi{\l}o{\'s}, Piotr},
+  year        = {2025},
+  eprint      = {2504.16760},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.LG},
+  url         = {https://arxiv.org/abs/2504.16760},
+  urldate     = {2026-12-04}
+}
+
+@online{li2026hsrm,
+  title       = {{HSRM}: Hidden-State Reward Models for Test-Time Verification},
+  author      = {Li, Xianzhi and Zhu, Xiaodan},
+  year        = {2026},
+  eprint      = {2608.30841},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.CL},
+  url         = {https://arxiv.org/abs/2608.30841},
+  urldate     = {2026-12-04}
+}
+
+@inproceedings{xing2026beyondspeedup,
+  title     = {Beyond Speedup -- Utilizing {KV} Cache for Sampling and Reasoning},
+  author    = {Xing, Zeyu and Li, Xing and Zhen, Huiling and Yuan, Mingxuan and Pan, Sinno Jialin},
+  booktitle = {International Conference on Learning Representations (ICLR)},
+  year      = {2026}
+}
+
+@online{kumar2026probingkv,
+  title       = {Probing the Prompt {KV} Cache: Where It Becomes Dispensable},
+  author      = {Kumar, Vinayshekhar Bannihatti and Arivazhagan, Manoj Ghuhan and Makhija, Disha and Gangadharaiah, Rashmi},
+  year        = {2026},
+  eprint      = {2605.30574},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.CL},
+  url         = {https://arxiv.org/abs/2605.30574},
+  urldate     = {2026-12-04}
+}
+
+@online{zhuang2026otv,
+  title       = {One-Token Verification for Reasoning Correctness Estimation},
+  author      = {Zhuang, Zhan and Wang, Xiequn and Chen, Zebin and Ye, Feiyang and Wei, Ying and Ma, Kede and Zhang, Yu},
+  year        = {2026},
+  eprint      = {2603.01025},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.CL},
+  url         = {https://arxiv.org/abs/2603.01025},
+  urldate     = {2026-12-04}
+}
+
+@online{chen2024overthinking,
+  title       = {Do {NOT} Think That Much for 2+3=? On the Overthinking of o1-Like {LLMs}},
+  author      = {Chen, Xingyu and Xu, Jiahao and Liang, Tian and He, Zhiwei and Pang, Jianhui and Yu, Dian and Song, Linfeng and Liu, Qiuzhi and Zhou, Mengfei and Zhang, Zhuosheng and Tu, Zhaopeng and Mi, Haitao and Yu, Dong and Wang, Rui},
+  year        = {2024},
+  eprint      = {2412.21187},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.CL},
+  url         = {https://arxiv.org/abs/2412.21187},
+  urldate     = {2026-12-04}
+}
+
+% -----------------------------------------------------------------------------
+% 2.3 推理过程中的动态计算与自适应执行优化
+% -----------------------------------------------------------------------------
+
+@inproceedings{schuster2022calm,
+  title     = {Confident Adaptive Language Modeling},
+  author    = {Schuster, Tal and Fisch, Adam and Gupta, Jai and Dehghani, Mostafa and Bahri, Dara and Tran, Vinh and Tay, Yi and Metzler, Donald},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
+  volume    = {35},
+  pages     = {17456--17472},
+  year      = {2022}
+}
+
+@online{delcorro2023skipdecode,
+  title       = {{SkipDecode}: Autoregressive Skip Decoding with Batching and Caching for Efficient {LLM} Inference},
+  author      = {Del Corro, Luciano and Del Giorno, Allie and Agarwal, Sahaj and Yu, Bin and Awadallah, Ahmed and Mukherjee, Subhabrata},
+  year        = {2023},
+  eprint      = {2307.02628},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.CL},
+  url         = {https://arxiv.org/abs/2307.02628},
+  urldate     = {2026-12-04}
+}
+
+@inproceedings{chen2024eellm,
+  title     = {{EE-LLM}: Large-Scale Training and Inference of Early-Exit Large Language Models with 3D Parallelism},
+  author    = {Chen, Yanxi and Pan, Xuchen and Li, Yaliang and Ding, Bolin and Zhou, Jingren},
+  booktitle = {Proceedings of the 41st International Conference on Machine Learning (ICML)},
+  year      = {2024}
+}
+
+@inproceedings{elhoushi2024layerskip,
+  title     = {{LayerSkip}: Enabling Early Exit Inference and Self-Speculative Decoding},
+  author    = {Elhoushi, Mostafa and Shrivastava, Akshat and Liskovich, Diana and Hosmer, Basil and Wasti, Bram and Lai, Liangzhen and Mahmoud, Anas and Acun, Bilge and Agarwal, Saurabh and Roman, Ahmed and Aly, Ahmed A. and Chen, Beidi and Wu, Carole-Jean},
+  booktitle = {Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (ACL)},
+  pages     = {12622--12642},
+  year      = {2024}
+}
+
+@inproceedings{tang2024quest,
+  title     = {{Quest}: Query-Aware Sparsity for Efficient Long-Context {LLM} Inference},
+  author    = {Tang, Jiaming and Zhao, Yilong and Zhu, Kan and Xiao, Guangxuan and Kasikci, Baris and Han, Song},
+  booktitle = {Proceedings of the 41st International Conference on Machine Learning (ICML)},
+  pages     = {47901--47911},
+  year      = {2024}
+}
+
+@online{raposo2024mod,
+  title       = {Mixture-of-Depths: Dynamically allocating compute in transformer-based language models},
+  author      = {Raposo, David and Ritter, Sam and Richards, Blake and Lillicrap, Timothy and Humphreys, Peter Conway and Santoro, Adam},
+  year        = {2024},
+  eprint      = {2404.02258},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.LG},
+  url         = {https://arxiv.org/abs/2404.02258},
+  urldate     = {2026-12-04}
+}
+
+@online{luo2025flexidepth,
+  title       = {Adaptive Layer-skipping in Pre-trained {LLMs}},
+  author      = {Luo, Xuan and Wang, Weizhi and Yan, Xifeng},
+  year        = {2025},
+  eprint      = {2503.23798},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.CL},
+  url         = {https://arxiv.org/abs/2503.23798},
+  urldate     = {2026-12-04}
+}
+
+@online{cai2025rkv,
+  title       = {{R-KV}: Redundancy-aware {KV} Cache Compression for Reasoning Models},
+  author      = {Cai, Zefan and Xiao, Wen and Sun, Hanshi and Luo, Cheng and Zhang, Yikai and Wan, Ke and Li, Yucheng and Zhou, Yeyang and Chang, Li-Wen and Gu, Jiuxiang and Dong, Zhen and Anandkumar, Anima and Asi, Abedelkadir and Hu, Junjie},
+  year        = {2025},
+  eprint      = {2505.24133},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.CL},
+  url         = {https://arxiv.org/abs/2505.24133},
+  urldate     = {2026-12-04}
+}
+
+@inproceedings{leviathan2023speculative,
+  title     = {Fast Inference from Transformers via Speculative Decoding},
+  author    = {Leviathan, Yaniv and Kalman, Matan and Matias, Yossi},
+  booktitle = {Proceedings of the 40th International Conference on Machine Learning (ICML)},
+  series    = {Proceedings of Machine Learning Research},
+  volume    = {202},
+  pages     = {19274--19286},
+  year      = {2023}
+}
+
+@inproceedings{cai2024medusa,
+  title     = {Medusa: Simple {LLM} Inference Acceleration Framework with Multiple Decoding Heads},
+  author    = {Cai, Tianle and Li, Yuhong and Geng, Zhengyang and Peng, Hongwu and Lee, Jason D. and Chen, Deming and Dao, Tri},
+  booktitle = {Proceedings of the 41st International Conference on Machine Learning (ICML)},
+  series    = {Proceedings of Machine Learning Research},
+  volume    = {235},
+  pages     = {5209--5235},
+  year      = {2024}
+}
+
+@inproceedings{li2024eagle2,
+  title     = {{EAGLE-2}: Faster Inference of Language Models with Dynamic Draft Trees},
+  author    = {Li, Yuhui and Wei, Fangyun and Zhang, Chao and Zhang, Hongyang},
+  booktitle = {Proceedings of the 2024 Conference on Empirical Methods in Natural Language Processing (EMNLP)},
+  pages     = {7421--7432},
+  year      = {2024}
+}
+
+@inproceedings{li2025eagle3,
+  title     = {{EAGLE-3}: Scaling up Inference Acceleration of Large Language Models via Training-Time Test},
+  author    = {Li, Yuhui and Wei, Fangyun and Zhang, Chao and Zhang, Hongyang},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
+  year      = {2025}
+}
+
+@inproceedings{huang2025specdec,
+  title     = {{SpecDec++}: Boosting Speculative Decoding via Adaptive Candidate Lengths},
+  author    = {Huang, Kaixuan and Guo, Xudong and Wang, Mengdi},
+  booktitle = {Conference on Language Modeling (COLM)},
+  year      = {2025}
+}
+
+@inproceedings{agrawal2024adaedl,
+  title     = {{AdaEDL}: Early Draft Stopping for Speculative Decoding of Large Language Models via an Entropy-based Lower Bound on Token Acceptance Probability},
+  author    = {Agrawal, Sudhanshu and Jeon, Wonseok and Lee, Mingu},
+  booktitle = {Proceedings of the 4th NeurIPS Efficient Natural Language and Speech Processing Workshop},
+  pages     = {355--369},
+  year      = {2024}
+}
+
+@inproceedings{bachmann2025judgedecoding,
+  title     = {Judge Decoding: Faster Speculative Sampling Requires Going Beyond Model Alignment},
+  author    = {Bachmann, Gregor and Anagnostidis, Sotiris and Pumarola, Albert and Georgopoulos, Markos and Sanakoyeu, Artsiom and Du, Yuming and Sch{\"o}nfeld, Edgar and Thabet, Ali and Kohler, Jonas},
+  booktitle = {International Conference on Learning Representations (ICLR)},
+  year      = {2025}
+}
+
+@inproceedings{pan2025specreason,
+  title     = {{SpecReason}: Fast and Accurate Inference-Time Compute via Speculative Reasoning},
+  author    = {Pan, Rui and Dai, Yinwei and Zhang, Zhihao and Oliaro, Gabriele and Jia, Zhihao and Netravali, Ravi},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
+  year      = {2025}
+}
+
+@online{chen2025seal,
+  title       = {{SEAL}: Steerable Reasoning Calibration of Large Language Models for Free},
+  author      = {Chen, Runjin and Zhang, Zhenyu and Hong, Junyuan and Kundu, Souvik and Wang, Zhangyang},
+  year        = {2025},
+  eprint      = {2504.07986},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.CL},
+  url         = {https://arxiv.org/abs/2504.07986},
+  urldate     = {2026-12-04}
+}
+
+@online{muennighoff2025s1,
+  title       = {s1: Simple test-time scaling},
+  author      = {Muennighoff, Niklas and Yang, Zitong and Shi, Weijia and Li, Xiang Lisa and Fei-Fei, Li and Hajishirzi, Hannaneh and Zettlemoyer, Luke and Liang, Percy and Cand{\`e}s, Emmanuel and Hashimoto, Tatsunori},
+  year        = {2025},
+  eprint      = {2501.19393},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.CL},
+  url         = {https://arxiv.org/abs/2501.19393},
+  urldate     = {2026-12-04}
+}
+
+@online{yang2025deer,
+  title       = {Dynamic Early Exit in Reasoning Models},
+  author      = {Yang, Chenxu and Si, Qingyi and Duan, Yongjie and Zhu, Zheliang and Zhu, Chenyu and Li, Qiaowei and Lin, Zheng and Cao, Li and Wang, Weiping},
+  year        = {2025},
+  eprint      = {2504.15895},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.CL},
+  url         = {https://arxiv.org/abs/2504.15895},
+  urldate     = {2026-12-04}
+}
+
+% TODO: 核对 REFRAIN 与 Stop Spinning Wheels 后续是否有会议正式录用卷页信息
+@online{sun2025refrain,
+  title       = {Stop When Enough: Adaptive Early-Stopping for Chain-of-Thought Reasoning},
+  author      = {Sun, Ren-Liang and Cheng, Wei and Li, Dawei and Chen, Hai-Feng and Wang, Wei},
+  year        = {2025},
+  eprint      = {2510.10103},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.CL},
+  url         = {https://arxiv.org/abs/2510.10103},
+  urldate     = {2026-12-04}
+}
+
+@online{wei2025stopspinning,
+  title       = {Stop Spinning Wheels: Mitigating {LLM} Overthinking via Mining Patterns for Early Reasoning Exit},
+  author      = {Wei, Zihao and Pang, Liang and Liu, Jiahao and Deng, Jingcheng and Xu, Shicheng and Duan, Zenghao and Wang, Jingang and Sun, Fei and Cai, Xunliang and Shen, Huawei and Cheng, Xueqi},
+  year        = {2025},
+  eprint      = {2508.17627},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.CL},
+  url         = {https://arxiv.org/abs/2508.17627},
+  urldate     = {2026-12-04}
+}
+
+% -----------------------------------------------------------------------------
 % 2.4 智能体驱动的推理系统优化与协同进化
 % -----------------------------------------------------------------------------
 

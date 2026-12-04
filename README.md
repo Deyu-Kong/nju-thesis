@@ -76,4 +76,6 @@ git commit -m "初始化论文工程"
 ## 参考
 
 - 用户手册：http://mirrors.ctan.org/macros/unicodetex/latex/njuthesis/njuthesis.pdf
-- 模板源码（上游 clone）：`_template/`，可 `git -C _template pull` 追更新，也可翻 `examples/` 找非通用页面的写法
+- 模板源码（上游 clone）：`_template/`，可 `git -C _template pull` 追更新。
+  `examples/`、`test/`、`llmdoc/` 和 `template/njuthesis-sample.*` 已删除（示例文件，用不到）；
+  真需要时重新 clone 一份 NJUThesis 即可，不必在论文仓库里留副本

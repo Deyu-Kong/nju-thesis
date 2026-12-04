@@ -53,6 +53,9 @@
   ],
 
   // PDF 预览
+  // 必须用 tab（VS Code 内置 PDF 查看器）。已卸载第三方扩展 tomoki1207.pdf，
+  // 那个扩展 1.2.2 版在 VS Code 1.99 上会把 PDF 打开成一片空白。
+  // 若以后 tab 又白屏，改成 "browser"（默认浏览器打开，最稳）或 "external"（Acrobat）。
   "latex-workshop.view.pdf.viewer": "tab",
   "latex-workshop.synctex.afterBuild.enabled": true,
 

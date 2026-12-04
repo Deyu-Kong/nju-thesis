@@ -36,3 +36,6 @@ Thumbs.db
 
 # latexmk 中断残留
 *.bcf-SAVE-ERROR
+
+# 上游模板 clone，不纳入论文仓库
+/_template/

@@ -28,6 +28,7 @@ thesis/
 │   ├── 05-compute-decision.tex      推理计算决策       ← 主线三
 │   ├── 06-evaluation.tex            系统实现与实验
 │   └── 07-conclusion.tex            总结与展望
+├── _template/               上游模板 clone（不纳入版本库，可删）
 ├── figures/                 图片（已在 setup.def 里加入搜索路径）
 ├── .latexmkrc
 └── .vscode/settings.json    LaTeX Workshop 配置
@@ -49,7 +50,7 @@ thesis/
 报 `Paragraph ended before \@fileswith@ptions was complete`。
 
 **模板需要 4 个校徽校名 PDF**（`nju-emblem-*.pdf`、`nju-name-*.pdf`），已放在本目录，
-不要删。它们的来源是 `../thesis-template/source/`。
+不要删。它们的来源是 `_template/source/`。
 
 **首次编译慢是正常的。** MiKTeX basic 版会在编译时按需下载宏包并重建文件名数据库，
 CPU 占满、日志不动，等几分钟到十几分钟即可，不是卡死。
@@ -75,4 +76,4 @@ git commit -m "初始化论文工程"
 ## 参考
 
 - 用户手册：http://mirrors.ctan.org/macros/unicodetex/latex/njuthesis/njuthesis.pdf
-- 模板源码（上游 clone）：`../thesis-template/`，可 `git pull` 追更新，也可翻 `examples/` 找非通用页面的写法
+- 模板源码（上游 clone）：`_template/`，可 `git -C _template pull` 追更新，也可翻 `examples/` 找非通用页面的写法

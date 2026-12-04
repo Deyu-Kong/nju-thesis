@@ -9,6 +9,18 @@
 %     由 njuthesis 的成果列表功能使用
 %   - 条目只需保留实际引用到的；未被 \cite 的条目不会出现在参考文献表中
 
+% -----------------------------------------------------------------------------
+% 2.1 大语言模型推理系统与缓存管理
+% -----------------------------------------------------------------------------
+
+@inproceedings{yu2022orca,
+  title     = {Orca: A Distributed Serving System for Transformer-Based Generative Models},
+  author    = {Yu, Gyeong-In and Jeong, Joo Seong and Kim, Geon-Woo and Kim, Soojeong and Chun, Byung-Gon},
+  booktitle = {Proceedings of the 16th USENIX Symposium on Operating Systems Design and Implementation (OSDI)},
+  pages     = {521--538},
+  year      = {2022}
+}
+
 @inproceedings{kwon2023vllm,
   title     = {Efficient Memory Management for Large Language Model Serving with {PagedAttention}},
   author    = {Kwon, Woosuk and Li, Zhuohan and Zhuang, Siyuan and Sheng, Ying and Zheng, Lianmin and Yu, Cody Hao and Gonzalez, Joseph E. and Zhang, Hao and Stoica, Ion},
@@ -16,4 +28,188 @@
   pages     = {611--626},
   year      = {2023},
   doi       = {10.1145/3600006.3613165}
+}
+
+@inproceedings{zheng2024sglang,
+  title     = {{SGLang}: Efficient Execution of Structured Language Model Programs},
+  author    = {Zheng, Lianmin and Yin, Liangsheng and Xie, Zhiqiang and Sun, Chuyue and Huang, Jeff and Yu, Cody Hao and Cao, Shiyi and Kozyrakis, Christos and Stoica, Ion and Gonzalez, Joseph E. and Barrett, Clark and Sheng, Ying},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
+  volume    = {37},
+  pages     = {62557--62583},
+  year      = {2024}
+}
+
+@inproceedings{dao2024flashattention2,
+  title     = {{FlashAttention-2}: Faster Attention with Better Parallelism and Work Partitioning},
+  author    = {Dao, Tri},
+  booktitle = {International Conference on Learning Representations (ICLR)},
+  year      = {2024}
+}
+
+@inproceedings{ye2025flashinfer,
+  title     = {{FlashInfer}: Efficient and Customizable Attention Engine for {LLM} Inference Serving},
+  author    = {Ye, Zihao and Chen, Lequn and Lai, Ruihang and Lin, Wuwei and Zhang, Yineng and Wang, Stephanie and Chen, Tianqi and Kasikci, Baris and Grover, Vinod and Krishnamurthy, Arvind and Ceze, Luis},
+  booktitle = {Proceedings of Machine Learning and Systems (MLSys)},
+  volume    = {7},
+  year      = {2025}
+}
+
+@inproceedings{xiao2024streamingllm,
+  title     = {Efficient Streaming Language Models with Attention Sinks},
+  author    = {Xiao, Guangxuan and Tian, Yuandong and Chen, Beidi and Han, Song and Lewis, Mike},
+  booktitle = {International Conference on Learning Representations (ICLR)},
+  year      = {2024}
+}
+
+@inproceedings{zhang2023h2o,
+  title     = {{H$_2$O}: Heavy-Hitter Oracle for Efficient Generative Inference of Large Language Models},
+  author    = {Zhang, Zhenyu and Sheng, Ying and Zhou, Tianyi and Chen, Tianlong and Zheng, Lianmin and Cai, Ruisi and Song, Zhao and Tian, Yuandong and R{\'e}, Christopher and Barrett, Clark and Wang, Zhangyang and Chen, Beidi},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
+  volume    = {36},
+  pages     = {34661--34710},
+  year      = {2023}
+}
+
+@inproceedings{li2024snapkv,
+  title     = {{SnapKV}: {LLM} Knows What You are Looking for Before Generation},
+  author    = {Li, Yuhong and Huang, Yingbing and Yang, Bowen and Venkitesh, Bharat and Locatelli, Acyr and Ye, Hanchen and Cai, Tianle and Lewis, Patrick and Chen, Deming},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
+  volume    = {37},
+  pages     = {22947--22970},
+  year      = {2024}
+}
+
+@online{minisglang2025,
+  title        = {{Mini-SGLang}: A Compact and Readable {LLM} Inference Engine},
+  author       = {{SGLang Team}},
+  year         = {2025},
+  organization = {GitHub},
+  url          = {https://github.com/sgl-project/mini-sglang},
+  urldate      = {2026-12-04}
+}
+
+@online{deepseek2026deepinfer,
+  title        = {{DeepInfer}: High-Performance Large-Scale {LLM} Inference Framework},
+  author       = {{DeepSeek-AI}},
+  year         = {2026},
+  organization = {GitHub},
+  url          = {https://github.com/deepseek-ai/DeepInfer},
+  urldate      = {2026-12-04}
+}
+
+% -----------------------------------------------------------------------------
+% 2.4 智能体驱动的推理系统优化与协同进化
+% -----------------------------------------------------------------------------
+
+@inproceedings{zheng2020ansor,
+  title     = {Ansor: Generating High-Performance Tensor Programs for Deep Learning},
+  author    = {Zheng, Lianmin and Jia, Chengfan and Sun, Minmin and Wu, Zhao and Yu, Cody Hao and Haj-Ali, Ameer and Wang, Yida and Yang, Jun and Zhuo, Danyang and Sen, Koushik and Gonzalez, Joseph E. and Stoica, Ion},
+  booktitle = {Proceedings of the 14th USENIX Symposium on Operating Systems Design and Implementation (OSDI)},
+  pages     = {863--879},
+  year      = {2020}
+}
+
+@inproceedings{chen2024funcoder,
+  title     = {Divide-and-Conquer Meets Consensus: Unleashing the Power of Functions in Code Generation},
+  author    = {Chen, Jingchang and Tang, Hongxuan and Chu, Zheng and Chen, Qianglong and Wang, Zekun and Liu, Ming and Qin, Bing},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
+  volume    = {37},
+  year      = {2024}
+}
+
+@article{romeraparedes2024funsearch,
+  title     = {Mathematical discoveries from program search with large language models},
+  author    = {Romera-Paredes, Bernardino and Barekatain, Mohammadamin and Novikov, Alexander and Balog, Matej and Kumar, M. Pawan and Dupont, Emilien and Ruiz, Francisco J. R. and Ellenberg, Jordan S. and Wang, Pengming and Fawzi, Omar and Kohli, Pushmeet and Fawzi, Alhussein},
+  journal   = {Nature},
+  volume    = {625},
+  number    = {7995},
+  pages     = {468--475},
+  year      = {2024},
+  doi       = {10.1038/s41586-023-06924-6}
+}
+
+@online{novikov2025alphaevolve,
+  title       = {{AlphaEvolve}: A coding agent for scientific and algorithmic discovery},
+  author      = {Novikov, Alexander and V{\~u}, Ng{\^a}n and Eisenberger, Marvin and Dupont, Emilien and Huang, Po-Sen and Wagner, Adam Zsolt and Shirobokov, Sergey and Kozlovskii, Borislav and Ruiz, Francisco J. R. and Mehrabian, Abbas and Kumar, M. Pawan and See, Abigail and Chaudhuri, Swarat and Holland, George and Davies, Alex and Nowozin, Sebastian and Kohli, Pushmeet and Balog, Matej},
+  year        = {2025},
+  eprint      = {2506.13131},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.AI},
+  url         = {https://arxiv.org/abs/2506.13131},
+  urldate     = {2026-12-04}
+}
+
+@inproceedings{ouyang2025kernelbench,
+  title     = {{KernelBench}: Can {LLMs} Write Efficient {GPU} Kernels?},
+  author    = {Ouyang, Anne and Guo, Simon and Arora, Simran and Zhang, Alex L. and Hu, William and R{\'e}, Christopher and Mirhoseini, Azalia},
+  booktitle = {Proceedings of the 42nd International Conference on Machine Learning (ICML)},
+  series    = {Proceedings of Machine Learning Research},
+  volume    = {267},
+  pages     = {47356--47415},
+  year      = {2025}
+}
+
+@online{xing2026flashinferbench,
+  title       = {{FlashInfer-Bench}: Building the Virtuous Cycle for {AI}-driven {LLM} Systems},
+  author      = {Xing, Shanli and Zhai, Yiyan and Jiang, Alexander and Dong, Yixin and Wu, Yong and Ye, Zihao and Ruan, Charlie and Huang, Yingyi and Zhang, Yineng and Yin, Liangsheng and Bayyapu, Aksara and Ceze, Luis and Chen, Tianqi},
+  year        = {2026},
+  eprint      = {2601.00227},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.AI},
+  url         = {https://arxiv.org/abs/2601.00227},
+  urldate     = {2026-12-04}
+}
+
+@online{kamahori2026vibeserve,
+  title       = {{VibeServe}: Can {AI} Agents Build Bespoke {LLM} Serving Systems?},
+  author      = {Kamahori, Keisuke and Li, Shihang and Peter, Simon and Kasikci, Baris},
+  year        = {2026},
+  eprint      = {2605.06068},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.AI},
+  url         = {https://arxiv.org/abs/2605.06068},
+  urldate     = {2026-12-04}
+}
+
+@online{zhong2025impossiblebench,
+  title       = {{ImpossibleBench}: Measuring {LLMs}' Propensity of Exploiting Test Cases},
+  author      = {Zhong, Ziqian and Raghunathan, Aditi and Carlini, Nicholas},
+  year        = {2025},
+  eprint      = {2510.20270},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.SE},
+  url         = {https://arxiv.org/abs/2510.20270},
+  urldate     = {2026-12-04}
+}
+
+@online{atinafu2026rewardhackingagents,
+  title       = {{RewardHackingAgents}: Benchmarking Evaluation Integrity for {LLM} {ML}-Engineering Agents},
+  author      = {Atinafu, Yonas and Cohen, Robin},
+  year        = {2026},
+  eprint      = {2603.11337},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.AI},
+  url         = {https://arxiv.org/abs/2603.11337},
+  urldate     = {2026-12-04}
+}
+
+@online{xiao2026coevobench,
+  title       = {{CoEvoBench}: Can {LLMs} Drive Recursive Co-Evolution of Agentic Systems?},
+  author      = {Xiao, Chuan and Wang, Baojie and Fan, Haizhao and Du, Hongzhe and Xu, Xander},
+  year        = {2026},
+  eprint      = {2611.27116},
+  eprinttype  = {arXiv},
+  eprintclass = {cs.AI},
+  url         = {https://arxiv.org/abs/2611.27116},
+  urldate     = {2026-12-04}
+}
+
+% TODO: 核对 SEIS 项目正式作者署名及是否已有 arXiv 预印本；当前按开源仓库电子资源著录
+@online{seis2026,
+  title        = {Self-Evolving Inference System},
+  author       = {{smth-fun}},
+  year         = {2026},
+  organization = {GitHub},
+  url          = {https://github.com/smth-fun/self-evolving-inference-system},
+  urldate      = {2026-12-04}
 }

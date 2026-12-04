@@ -9,45 +9,33 @@
 %      陷入死循环（表现为编译卡住、CPU 占满、日志不再增长）。
 %      信息未定时请填可见的占位符（如 {学号}、{院系}），定稿后再替换。
 
-% =====================================================================
-% TODO 首次使用前必须替换的字段（当前均为占位符）：
-%   title / title*       论文题目（尚未定稿，定稿后替换）
-%   author / author*     姓名 / 拼音
-%   grade                年级
-%   student-id           学号
-%   department           院系
-%   major                专业
-%   supervisor           导师姓名与职称
-%   keywords             关键词
-% =====================================================================
-
 % info 类用于录入个人信息
 \njusetup[info]{
-    title = {论文题目待定},
-    % TODO 中文题目定稿后替换；可用 \\ 手动指定换行位置
+    title = {面向大语言模型的自适应推理系统优化关键技术研究},
+    % 中文题目；如需手动换行可用 \\ 指定位置
     %
-    title* = {Title Pending},
-    % TODO 英文题目
+    title* = {Research on Key Technologies for Adaptive Large Language Model Inference System Optimization},
+    % 英文题目
     %
     author = {孔德昱},
-    author* = {Xing Ming},
+    author* = {Deyu Kong},
     %
-    keywords = {关键词一,关键词二,关键词三},
-    keywords* = {Keyword One,Keyword Two,Keyword Three},
+    keywords = {大语言模型,推理系统,内部状态感知,资源调度,协同进化},
+    keywords* = {Large Language Models,Inference Systems,Internal State Awareness,Resource Scheduling,Co-Evolution},
     %
     grade = {2024},
-    % TODO 入学年级
+    % 入学年级
     student-id = {502024330024},
-    % TODO 学号
-    department = {院系},
-    department* = {School / Department},
-    % TODO 院系（中/英）
-    major = {专业},
-    major* = {Major},
-    % TODO 专业（中/英）
-    supervisor = {导师姓名,教授},
-    supervisor* = {Professor Name},
-    % TODO 导师全称；中文用逗号分隔姓名与职称
+    % 学号
+    department = {计算机学院},
+    department* = {School of Computer Science},
+    % 院系（中/英）
+    major = {计算机科学与技术},
+    major* = {Computer Science and Technology},
+    % 专业（中/英）
+    supervisor = {余萍,副教授},
+    supervisor* = {Associate Professor Ping Yu},
+    % 导师全称；中文用逗号分隔姓名与职称
     %
     % 以下均为研究生项
     %
@@ -59,8 +47,14 @@
     field* = {Computer Science and Technology},
     % 研究领域
     %
-    % clc = {TP391},
+    clc = {O643.12},
     % 中图分类号
+    %
+    secret-level = {公开},
+    % 密级
+    %
+    udc = {544.4},
+    % 国际图书分类号
     %
     submit-date = {2027-05-20},
     % 提交日期；不填则为编译当天
@@ -116,6 +110,9 @@
 \njusetup[theorem]{
     define,
 }
+
+% 补上研究生的英文封面（位于中文封面后、摘要前）
+\AddToHook{njuthesis/cover/body}[main]{\UseInstance{nju}{cover-g-en}}
 
 % 页眉页脚（默认已按学位论文规范设置，一般无需改动）
 % 如需自定义，语法为位置键 + 内容，例如：

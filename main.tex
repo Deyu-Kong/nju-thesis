@@ -67,13 +67,25 @@
 \raggedbottom   % 抑制 underfull \vbox 警告
 
 \begin{abstract}
-  % TODO 中文摘要（300–500 字）：问题 → 方法 → 结果 → 结论
-  中文摘要待撰写。
+  % 初稿摘要（实验数据定稿后回填具体量化提升指标）
+  大语言模型在代码生成、智能体协作与复杂推理等场景中的规模化部署，对底层推理系统的显存利用率、吞吐能力与服务延迟提出了严峻挑战。然而，现有大模型推理系统在两个关键层面仍存在明显局限：在运行时层面，主流调度与缓存策略多依赖静态配置或基于输出长度的粗粒度启发式规则，难以低成本感知单条请求的实时生成质量与计算需求；在系统演进层面，推理引擎的调度策略、内存管理与性能基准高度依赖专家手工调优，迭代周期长且难以持续适配多样化工作负载。针对上述问题，本文围绕面向大语言模型的自适应推理系统优化关键技术，从运行时在线感知决策与系统级多角色协同进化两个互补维度展开深入研究。
+
+  首先，针对运行时缺乏细粒度质量感知与动态决策机制的问题，本文提出了基于内部状态感知的推理资源与计算优化方法。该方法以推理引擎中既有的键值缓存（KV Cache）读写统计量为低侵入信号载体，提取注意力熵、键值向量范数、相邻词元表示漂移与缓存相似度等可解释特征，结合轻量预测头实现对当前生成质量与请求难度的在线估计。在此基础上，构建了质量信号驱动的在线资源分配与计算预算调整机制，在兼顾调度稳定性与低决策开销的前提下，实现了资源配额与推理计算深度的协同优化。
+
+  其次，针对推理系统手工演进成本高、单向自动搜索易受粗糙基准与过拟合制约的问题，本文提出了面向推理系统的多角色协同进化优化框架。该框架将优化智能体（Agent）、大语言模型推理系统（Inference System）与开发评估器（Evaluator）纳入统一演进闭环：一方面，通过固定评估契约与独立隐藏审计保障性能可比性与输出正确性，防止奖励黑客与测试集过拟合；另一方面，支持开发评估器围绕瓶颈构建窄评估与细粒度剖析工具，驱动智能体在并行评估与成本约束下自主生成、验证并晋升推理系统代码与策略补丁，实现三者的受控协同演进。
+
+  最后，本文基于轻量化推理引擎构建了原型系统，并在真实与基准推理负载下对所提方法进行了多维度实验评估与消融分析，验证了内部状态感知决策与多角色协同进化框架在提升推理系统服务效率与自动化演进能力方面的有效性，并系统剖析了相关方法的适用边界与潜在失败模式。
 \end{abstract}
 
 \begin{abstract*}
-  % TODO English abstract
-  English abstract to be written.
+  % Initial draft abstract (update with final quantitative results upon completion)
+  The large-scale deployment of Large Language Models (LLMs) in code generation, agentic workflows, and complex reasoning places stringent demands on the memory efficiency, throughput, and serving latency of underlying inference systems. However, existing LLM inference systems still face two major limitations. At runtime, mainstream scheduling and cache management policies largely rely on static configurations or coarse-grained heuristics such as output-length prediction, lacking a low-overhead mechanism to perceive per-request generation quality and computational demand online. At the system-evolution level, optimizing inference engine scheduling, memory management, and benchmarking relies heavily on manual expert tuning, resulting in long iteration cycles and poor adaptability to evolving workloads. To address these challenges, this thesis investigates key technologies for adaptive LLM inference system optimization from two complementary perspectives: runtime internal-state-aware decision-making and multi-role co-evolutionary optimization.
+
+  First, to enable fine-grained online adaptivity without perturbing the core inference path, this thesis proposes an internal-state-aware resource allocation and compute decision framework. Leveraging existing Key-Value (KV) Cache statistics as low-intrusion signal carriers, the framework extracts interpretable features—including attention entropy, KV vector norms, adjacent token representation drift, and cache similarity—and combines them with a lightweight prediction head to estimate generation quality and request difficulty online. Driven by these quality signals, an online resource allocation policy and an adaptive compute budget adjustment mechanism are designed to jointly optimize resource quotas and decoding depth while maintaining scheduling stability and minimal decision overhead.
+
+  Second, to overcome the engineering bottleneck of manual system tuning and the reliability pitfalls of unidirectional automated search, this thesis proposes a multi-role co-evolutionary optimization framework that jointly evolves an optimization agent, an LLM inference system, and its development evaluator. Under a fixed evaluation contract and an independent hidden audit that guarantee comparability, correctness, and resistance to reward hacking, the development evaluator co-evolves narrow evaluations and profiling tools to accelerate feedback, while the optimization agent autonomously proposes, verifies, and promotes system-level patches under parallel evaluation slots and cost budgets.
+
+  Finally, prototype systems are implemented on lightweight LLM inference engines and evaluated across representative workloads and ablation settings. Experimental results and failure-mode analyses validate the effectiveness and practical boundaries of both internal-state-aware runtime optimization and multi-role co-evolution for building adaptive LLM inference systems.
 \end{abstract*}
 
 \tableofcontents
@@ -93,11 +105,10 @@
 
 \include{chapters/01-introduction}
 \include{chapters/02-related-work}
-\include{chapters/03-internal-state-signals}
-\include{chapters/04-resource-allocation}
-\include{chapters/05-compute-decision}
-\include{chapters/06-evaluation}
-\include{chapters/07-conclusion}
+\include{chapters/03-internal-state-optimization}
+\include{chapters/04-coevolution}
+\include{chapters/05-evaluation}
+\include{chapters/06-conclusion}
 
 %---------------------------------------------------------------------
 % 参考文献、致谢、成果、附录

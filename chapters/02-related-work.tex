@@ -13,39 +13,43 @@
 \label{sec:related:serving}
 
 % TODO 覆盖：
-%   - 连续批处理 / PagedAttention / 分页 KV Cache
+%   - 连续批处理 / PagedAttention / 分页 KV Cache / 轻量化推理引擎（如 vLLM、SGLang、mini-sglang）
 %   - Prefix Cache 与缓存复用（注意：这是成熟技术，本文不以它作为创新点）
 %   - 显存管理与淘汰策略
-% 需要点明：现有缓存管理主要按"复用价值"决策，几乎不看"当前生成质量"
+% 需要点明：现有缓存与服务管理主要按"复用价值"或静态启发式规则决策，
+%           较少结合运行时生成质量信号，也高度依赖人工静态调优
 
-\section{推理质量评估与不确定性估计}
-\label{sec:related:quality}
-
-% TODO 覆盖：
-%   - 基于输出分布（熵、置信度、margin）的方法
-%   - 基于采样一致性 / self-consistency 的方法
-%   - 基于内部表示（probe）的方法
-% 需要点明：输出侧方法要等 token 产生后才能算，内部侧方法往往需要额外存储
-
-\section{基于内部状态的推理优化}
+\section{推理质量评估与内部状态感知优化}
 \label{sec:related:internal}
 
 % TODO 覆盖：
-%   - early-exit / 层跳过
-%   - 动态稀疏与自适应计算
-%   - 利用 attention 统计量的工作
-% 需要点明：这些工作多数面向"省算力"，很少同时联动"资源分配"
+%   - 基于输出分布（熵、置信度、margin）与采样一致性（self-consistency）的评估方法
+%   - 基于内部表示（hidden state probe、attention 统计量）的方法
+%   - early-exit / 层跳过 / 动态稀疏与自适应计算
+% 需要点明：输出侧方法滞后于 token 生成，内部 probe 往往带来额外存储或入侵性；
+%           现有内部状态优化多面向单点"省算力"，缺少与资源调度和计算预算的统一联动
 
-\section{资源分配与调度}
+\section{推理系统资源分配与自适应计算决策}
 \label{sec:related:scheduling}
 
 % TODO 覆盖：
-%   - 请求级调度（SJF / 预测长度 / MLFQ）
-%   - 多副本 / 多卡下的放置与迁移
-%   - 预测长度的方法及其误差敏感性
+%   - 请求级调度（SJF / 输出长度预测 / MLFQ）与多副本放置
+%   - 推理时计算扩展（test-time scaling）与动态预算分配
+% 需要点明：长度预测误差敏感、固定预算策略难以适应请求难度的异质性
+
+\section{智能体驱动的系统优化与协同进化}
+\label{sec:related:coevol}
+
+% TODO 覆盖：
+%   - 传统自动调优与搜索式系统优化（编译器/算子自动调优、超参搜索、演化搜索）
+%   - LLM / 代码智能体（Coding Agent）驱动的系统与内核代码优化（如 SEIS 等前沿工作）
+%   - 评估器设计、基准防作弊与多主体协同进化（Co-evolution）思想
+% 需要点明：现有智能体优化多采用固定评估脚本与静态代理策略，面临评测慢、
+%           反馈粗糙、易对单一 benchmark 过拟合等问题，尚缺乏 Agent、推理系统
+%           与开发评估器三者受控协同进化的系统化框架
 
 \section{本章小结}
 \label{sec:related:summary}
 
 % TODO 一段话收束：四类工作各自解决什么、共同缺口是什么，
-%      并自然过渡到第 \ref{chap:signals} 章
+%      并自然过渡到第 \ref{chap:internal-opt} 章与第 \ref{chap:coevol} 章

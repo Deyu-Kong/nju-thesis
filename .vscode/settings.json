@@ -1,0 +1,72 @@
+{
+  // 论文目录专用配置。需安装扩展：LaTeX Workshop (James-Yu.latex-workshop)
+  "files.encoding": "utf8",
+  "files.autoGuessEncoding": false,
+  "files.trimTrailingWhitespace": false,
+  "editor.wordWrap": "on",
+  "editor.rulers": [80],
+
+  // .def / .cls 按 LaTeX 高亮
+  "files.associations": {
+    "*.def": "latex",
+    "*.cls": "latex",
+    "*.dtx": "latex"
+  },
+
+  // 编译：保存时用 latexmk(xelatex) 全量构建
+  "latex-workshop.latex.autoBuild.run": "onSave",
+  "latex-workshop.latex.recipe.default": "first",
+  "latex-workshop.latex.tools": [
+    {
+      "name": "latexmk-xe",
+      "command": "latexmk",
+      "args": [
+        "-xelatex",
+        "-synctex=1",
+        "-interaction=nonstopmode",
+        "-file-line-error",
+        "%DOC%"
+      ],
+      "env": {}
+    },
+    {
+      "name": "xelatex",
+      "command": "xelatex",
+      "args": [
+        "-synctex=1",
+        "-interaction=nonstopmode",
+        "-file-line-error",
+        "%DOC%"
+      ],
+      "env": {}
+    }
+  ],
+  "latex-workshop.latex.recipes": [
+    {
+      "name": "latexmk (xelatex)",
+      "tools": ["latexmk-xe"]
+    },
+    {
+      "name": "xelatex ×2 + biber",
+      "tools": ["xelatex", "xelatex"]
+    }
+  ],
+
+  // PDF 预览
+  "latex-workshop.view.pdf.viewer": "tab",
+  "latex-workshop.synctex.afterBuild.enabled": true,
+
+  // 构建完自动清理中间文件（只清杂项，保留 .bbl 与 .pdf）
+  "latex-workshop.latex.autoClean.run": "never",
+  "latex-workshop.latex.clean.fileTypes": [
+    "*.aux", "*.bbl", "*.blg", "*.idx", "*.ind", "*.lof", "*.lot",
+    "*.out", "*.toc", "*.acn", "*.acr", "*.alg", "*.glg", "*.glo",
+    "*.gls", "*.fls", "*.log", "*.fdb_latexmk", "*.snm", "*.nav",
+    "*.run.xml", "*.bcf", "*.xdv", "*.synctex.gz", "*.loa", "*.loe", "*.lol"
+  ],
+
+  // 报错时定位到日志
+  "latex-workshop.latex.autoBuild.interval": 1500,
+  "latex-workshop.message.error.show": true,
+  "latex-workshop.message.warning.show": true
+}

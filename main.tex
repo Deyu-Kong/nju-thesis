@@ -1,0 +1,120 @@
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% 南京大学硕士学位论文 —— 主控文件
+%
+% 编译方式（任选其一）：
+%   命令行：  latexmk -xelatex main.tex      （推荐，自动处理 bib 与交叉引用）
+%   清理：    latexmk -c
+%   VS Code： 安装 LaTeX Workshop 后 Ctrl+Alt+B，或保存时自动编译
+%
+% 模板文档： ../thesis-template/  （njuthesis v1.5.1，可 git pull 追版本）
+% 用户手册： http://mirrors.ctan.org/macros/unicodetex/latex/njuthesis/njuthesis.pdf
+%
+% 注意：本文件必须用 UTF-8 保存，且只能用 XeLaTeX / LuaLaTeX 编译。
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\documentclass[
+    % ===== 待确认：按你的实际身份修改 =====
+    type = master,         % bachelor 本科 | master 硕士 | doctor 博士 | postdoc 博士后
+    degree = academic,     % academic 学术型 | professional 专业型
+    % 以下按需开启
+    % nl-cover,            % 国家图书馆封面
+    % decl-page,           % 诚信承诺书 / 原创性声明
+    % twoside,             % 双面（默认）；单面用 oneside
+    % anonymous,           % 盲审模式，隐去姓名与致谢
+    % draft,               % 草稿模式，图片显示为方框，编译更快
+    fontset = win,         % Windows 中易字库（本机已确认齐全）
+  ]{njuthesis}
+% 注意：\documentclass 的方括号内不能出现空行，空行会被当成 \par 中断选项解析
+
+% 个人信息、参考文献、图片路径等设置集中在此文件
+\input{njuthesis-setup.def}
+
+%---------------------------------------------------------------------
+% 常用宏包（按需取消注释；njuthesis 已载入的不要重复载入）
+%---------------------------------------------------------------------
+\usepackage{booktabs}      % 三线表
+\usepackage{multirow}      % 表格跨行
+\usepackage{graphicx}      % 插图
+\usepackage{subcaption}    % 子图
+\usepackage{siunitx}       % 单位与数字排版
+\usepackage{listings}      % 代码列表
+\usepackage{algorithm}     % 算法环境
+\usepackage{algpseudocode} % 算法伪代码
+\usepackage{tikz}          % 矢量绘图
+
+% 代码列表样式（按需调整）
+\lstset{
+  basicstyle       = \ttfamily\small,
+  breaklines       = true,
+  frame            = single,
+  numbers          = left,
+  numberstyle      = \tiny,
+  keywordstyle     = \bfseries,
+  commentstyle     = \itshape,
+  showstringspaces = false,
+}
+
+% 自定义命令写在这里
+% \DeclareMathOperator{\spn}{span}
+
+\begin{document}
+
+%---------------------------------------------------------------------
+% 封面、摘要、目录
+%---------------------------------------------------------------------
+\maketitle
+
+\raggedbottom   % 抑制 underfull \vbox 警告
+
+\begin{abstract}
+  % TODO 中文摘要（300–500 字）：问题 → 方法 → 结果 → 结论
+  中文摘要待撰写。
+\end{abstract}
+
+\begin{abstract*}
+  % TODO English abstract
+  English abstract to be written.
+\end{abstract*}
+
+\tableofcontents
+% \listoffigures
+% \listoftables
+
+%---------------------------------------------------------------------
+% 正文
+%---------------------------------------------------------------------
+\mainmatter
+
+% 符号表（可选，按需取消注释）
+% \begin{notation}[10cm]
+%   \item[KV] 键值缓存 (Key-Value Cache)
+%   \item[TTFT] 首 token 延迟 (Time To First Token)
+% \end{notation}
+
+\include{chapters/01-introduction}
+\include{chapters/02-related-work}
+\include{chapters/03-internal-state-signals}
+\include{chapters/04-resource-allocation}
+\include{chapters/05-compute-decision}
+\include{chapters/06-evaluation}
+\include{chapters/07-conclusion}
+
+%---------------------------------------------------------------------
+% 参考文献、致谢、成果、附录
+%---------------------------------------------------------------------
+\printbibliography
+
+\begin{acknowledgement}
+  致谢待撰写。
+\end{acknowledgement}
+
+% 攻读学位期间成果（按需取消注释）
+% \njuchapter{学术成果}
+% \section*{个人简历}
+% \njupaperlist[攻读硕士学位期间发表的学术论文]{}
+
+\appendix
+% \chapter{补充材料}
+% \dots
+
+\end{document}

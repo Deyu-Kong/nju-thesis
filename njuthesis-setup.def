@@ -1,0 +1,128 @@
+% njuthesis 参数设置文件
+% 基于模板 v1.5.1 2026-05-30 的 njuthesis-setup.def 改写
+%
+% 提醒：
+%   1. \njusetup 内部千万不要有空行
+%   2. 选项之间用英文半角逗号分隔
+%   3. 为避免歧义，建议用花括号 {} 包裹内容
+%   4. 【重要】不要留空值！写成 grade = {} 这类空串会让模板在封面排版处
+%      陷入死循环（表现为编译卡住、CPU 占满、日志不再增长）。
+%      信息未定时请填可见的占位符（如 {学号}、{院系}），定稿后再替换。
+
+% =====================================================================
+% TODO 首次使用前必须替换的字段（当前均为占位符）：
+%   title / title*       论文题目（尚未定稿，定稿后替换）
+%   author / author*     姓名 / 拼音
+%   grade                年级
+%   student-id           学号
+%   department           院系
+%   major                专业
+%   supervisor           导师姓名与职称
+%   keywords             关键词
+% =====================================================================
+
+% info 类用于录入个人信息
+\njusetup[info]{
+    title = {论文题目待定},
+    % TODO 中文题目定稿后替换；可用 \\ 手动指定换行位置
+    %
+    title* = {Title Pending},
+    % TODO 英文题目
+    %
+    author = {姓名},
+    author* = {Xing Ming},
+    %
+    keywords = {关键词一,关键词二,关键词三},
+    keywords* = {Keyword One,Keyword Two,Keyword Three},
+    %
+    grade = {2022},
+    % TODO 入学年级
+    student-id = {学号},
+    % TODO 学号
+    department = {院系},
+    department* = {School / Department},
+    % TODO 院系（中/英）
+    major = {专业},
+    major* = {Major},
+    % TODO 专业（中/英）
+    supervisor = {导师姓名,教授},
+    supervisor* = {Professor Name},
+    % TODO 导师全称；中文用逗号分隔姓名与职称
+    %
+    % 以下均为研究生项
+    %
+    % degree = {工程硕士},
+    % degree* = {Master of Engineering},
+    % 覆盖默认学位名称
+    %
+    % field = {计算机科学与技术},
+    % field* = {Computer Science and Technology},
+    % 研究领域
+    %
+    % clc = {TP391},
+    % 中图分类号
+    %
+    % submit-date = {2027-05-20},
+    % 提交日期；不填则为编译当天
+    %
+    % bottom-date = {2027-05-23},
+    % 封面底部日期
+}
+
+% bib 类用于参考文献设置
+\njusetup[bib]{
+    style = numeric,
+    % numeric 顺序编码制 | author-year 著者-出版年制
+    %
+    resource = {refs.bib},
+    % 参考文献数据源，逗号分隔可写多个
+    % 等效于 \addbibresource
+    %
+    % option = {
+    %     doi    = false,
+    %     url    = false,
+    %     refsection = chapter,
+    %     % refsection = chapter 会把参考文献表放到每章末尾
+    %   }
+}
+
+% image 类用于载入外置图片
+\njusetup[image]{
+    path = {{./figures/}},
+    % 图片搜索路径，figures/ 下可直接 \includegraphics{文件名}
+    %
+    % nju-logo-color = purple,
+}
+
+% abstract 类用于设置摘要样式
+\njusetup[abstract]{
+    toc-entry = false,
+}
+
+% 目录自身不显示在目录中
+\njusetup{
+    tableofcontents/toc-entry = false,
+}
+
+% 为目录中的章标题添加引导线
+\njusetup[tableofcontents/dotline]{chapter}
+
+% math 类：数学符号风格，缺省为国标 GB
+\njusetup[math]{
+    % style = GB,
+}
+
+% theorem 类：默认创建内置七种定理环境
+\njusetup[theorem]{
+    define,
+}
+
+% 页眉页脚（默认已按学位论文规范设置，一般无需改动）
+% 如需自定义，语法为位置键 + 内容，例如：
+% \njusetup{
+%   header/content = {
+%       {OR}{\thepage},{OL}{\rightmark},
+%       {EL}{\thepage},{ER}{\leftmark}
+%     },
+% }
+% \njusetformat{header}{\small\kaishu}

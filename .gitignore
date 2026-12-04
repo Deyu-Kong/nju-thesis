@@ -1,0 +1,35 @@
+# LaTeX 编译产物
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.toc
+*.lof
+*.lot
+*.loe
+*.lol
+*.loa
+*.run.xml
+*.synctex.gz
+*.xdv
+*.nav
+*.snm
+*.vrb
+*.thm
+main.pdf
+
+# 只在根目录忽略，chapters/figures 里的同名文件不受影响
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db
+*.bak
+*~
+
+# 本地草稿（个人笔记、未整理的片段）
+/scratch/
+*.local.tex

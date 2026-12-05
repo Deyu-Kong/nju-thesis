@@ -1,74 +1,566 @@
 %=============================================================================
 % 第 3 章 基于内部状态感知的推理过程动态优化
 % 方向一：
-%   内部状态信号提取 ──→ 推理执行期细粒度优化（早退/层跳过、长思考跳过/早停等）
-% TODO: 全章待撰写
+%   多通道内部状态感知（底层统计通道 + 主动 KV 探针通道）
+%     ──→ 推理执行期细粒度优化（深度/路径裁剪、投机动态草稿控制、双门控长思考早停）
+% 状态：全章方法初稿与两套核心算法伪代码已完成（3.1–3.5）；
+%       待第 5 章实验定稿后回填的实证指标与超参以 % TODO [实验回填] 标注。
 %
 % 【写作约束】
-%   - 信号提取目标是"可解释、低侵入"，基于已有 KV Cache / Attention 等内部状态统计量，
-%     而非堆叠重型黑箱预测器
-%   - 优化落点聚焦于单请求推理执行过程内部（深度/路径裁剪、长思考跳过等），
-%     不展开跨请求上层资源调度，并明确报告决策开销与负条件
-%   - 明确与成熟 Prefix Cache 的边界：不把缓存复用本身作为本文创新点
+%   - 信号提取目标是“可解释、低侵入”，将零重训底层统计特征与旁路隔离主动 KV 探针
+%     整合为解耦的多通道感知架构，并支持消融实验逐组件归因
+%   - 优化落点聚焦于单请求推理执行过程内部（以 vLLM 为目标原型引擎），区分无投机与
+%     启用投机解码两类运行路径，不展开跨请求上层资源调度，明确报告决策开销与负条件
+%   - 明确与成熟 Prefix Cache 的边界：不把跨请求缓存复用本身作为本文创新点
 %=============================================================================
 
 \chapter{基于内部状态感知的推理过程动态优化}
 \label{chap:internal-opt}
 
+第~\ref{chap:related}~章的综述表明，当前主流大语言模型推理引擎已通过连续批处理、分页显存管理与前缀缓存复用显著提升了通用服务吞吐，但在单条请求的解码执行路径内部，引擎仍默认对每一个生成词元、每一层 Transformer 计算块、每一轮投机草稿步长以及冗长的思维链步骤施加静态均一计算。与此同时，既有研究在运行时状态感知与动态加速之间仍存在割裂：输出侧不确定性指标存在观测滞后或高采样开销，而部分深度早退或有监督探针方案依赖对基础模型的重训练、修改主生成分布或缓存完整高维隐藏激活，难以以低侵入、低开销的方式融入真实推理引擎。
+
+针对上述问题，本章提出基于内部状态感知的推理过程动态优化方法。其核心思想是直接依托推理引擎执行过程中自然产生的键值缓存（KV Cache）、注意力统计量及隐藏表示演化特征作为低侵入信号载体，在不扰动基础模型主权重与主生成缓存的前提下，构建“零重训底层统计通道 + 旁路隔离主动 KV 探针通道”的多通道在线感知架构，并据此在网络深度/计算路径（含无投机路径下的层跳过与页级稀疏候选策略，以及启用投机解码路径下的动态草稿步长控制扩展）与长思考推理序列两个粒度上实施细粒度动态计算裁剪。本章安排如下：第~\ref{sec:internal:overview}~节形式化分析静态均一计算的冗余根源、明确与既有前缀缓存技术的边界并给出总体闭环架构；第~\ref{sec:internal:signals}~节界定低侵入性度量准则，给出核心内部状态信号的数学定义及多通道感知架构与归因验证协议；第~\ref{sec:internal:depth}~节围绕 vLLM 推理引擎阐述网络深度与计算路径级动态优化机制、投机解码动态控制扩展及决策开销边界；第~\ref{sec:internal:thinking}~节面向长思维链推理模型设计“收敛冗余度—正确性置信度”双门控自适应早停方法，并剖析其与前节的正交协同及典型失败模式；第~\ref{sec:internal:summary}~节总结本章内容并引出后续系统级演进需求。
+
+%-----------------------------------------------------------------------------
 \section{问题分析与总体架构}
 \label{sec:internal:overview}
 
-% TODO 说明三件事：
-%   1. 现有推理执行对所有 token、所有网络层及冗长思考步骤施加均一计算，
-%      在推理过程中缺乏对单请求内部收敛状态与计算冗余的低成本在线感知
-%   2. 为什么选择 KV Cache / Attention 等已有内部状态统计量作为信号载体（低侵入、无需大改模型）
-%   3. 给出本章闭环架构：内部状态信号提取 → 推理过程细粒度动态执行优化
-%      （网络深度/计算路径级跳过 + 推理序列/长思考过程级早停）
+\subsection{静态均一计算下的单请求推理冗余分析}
+\label{sec:internal:overview:problem}
 
+设目标大语言模型由 $L$ 层解码器（Decoder-only Transformer）堆叠构成，每层包含 $H$ 个注意力头，模型隐藏维度为 $d$，单头维度为 $d_h = d / H$（在分组查询注意力 GQA 架构下，键值头数 $H_{\text{kv}} \le H$）。给定长度为 $m$ 的输入提示词序列 $X = (x_1, \dots, x_m)$，推理引擎在完成预填充阶段并写入初始键值缓存 $\mathcal{C}_{m}$ 后，进入逐词元自回归解码阶段。在解码第 $t$ 步（当前总序列长度为 $m + t - 1$，为记号简洁下文统一记为 $t$），标准推理引擎执行如下静态均一计算过程：
+\begin{equation}
+  \mathbf{h}_t^{(l)} = \mathcal{F}^{(l)}\!\left(\mathbf{h}_t^{(l-1)},\, \mathbf{K}_{1:t}^{(l)},\, \mathbf{V}_{1:t}^{(l)}\right), \qquad l = 1, 2, \dots, L,
+  \label{eq:std-decode}
+\end{equation}
+其中 $\mathbf{h}_t^{(0)} \in \mathbb{R}^{d}$ 为当前输入词元的嵌入向量，$\mathcal{F}^{(l)}$ 表示第 $l$ 层的自注意力与前馈网络（FFN）变换，$\mathbf{K}_{1:t}^{(l)}, \mathbf{V}_{1:t}^{(l)}$ 表示第 $l$ 层截至当前步的完整历史键值缓存。完成全部 $L$ 层前向传播后，最终隐藏状态 $\mathbf{h}_t^{(L)}$ 经语言模型头投影并采样得到下一词元 $y_t$。
+
+由式~\eqref{eq:std-decode} 可见，单条请求在标准解码阶段的总计算与显存访存开销可近似刻画为：
+\begin{equation}
+  \text{Cost}_{\text{decode}} = \sum_{t=1}^{N_{\text{out}}} \sum_{l=1}^{L} \left( c_{\text{ffn}}^{(l)} + c_{\text{attn}}^{(l)}(t) \right),
+  \label{eq:decode-cost}
+\end{equation}
+其中 $N_{\text{out}}$ 为生成的总词元数，$c_{\text{ffn}}^{(l)}$ 表示第 $l$ 层线性投影与前馈网络的计算及权重访存开销，$c_{\text{attn}}^{(l)}(t)$ 表示读取长度随 $t$ 线性增长的历史键值缓存并计算自注意力的访存开销。即便在启用投机解码的推理引擎中，常规实现也往往采用静态固定的草稿长度 $K$，同样忽视了上下文预测难度在解码过程中的剧烈波动。总体而言，单条请求在执行过程中普遍存在三类结构性计算冗余：
+
+\begin{enumerate}
+  \item \textbf{纵向深度与缓存访存冗余}：在不同解码步之间，词元的预测难度存在显著异质性。大量语法连接词、高频固定搭配或高确定性续写词元在到达深层之前便已形成稳定表征~\cite{belrose2023tunedlens}；同时，每步自注意力往往高度集中于历史上下文中的少数关键语义位置，对全量历史缓存页执行无差别访存会加剧显存带宽瓶颈。
+  \item \textbf{投机解码路径下的固定步长冗余（启用投机时）}：在配备草稿模型或特征级投机头（如 EAGLE-3~\cite{li2025eagle3}）的推理路径中，固定草稿长度 $K$ 在高不确定性语境下会造成大量无效起草与目标验证浪费，而在高确定性片段中又未能充分释放并行验证吞吐。
+  \item \textbf{横向推理序列与长思考冗余}：在具备显式长思维链能力的推理大模型中，输出序列 $N_{\text{out}}$ 往往由较长的内部思考段 $N_{\text{think}}$ 与简短的最终答案段 $N_{\text{ans}}$ 构成（$N_{\text{think}} \gg N_{\text{ans}}$）。正如第~\ref{sec:related:execution:thinking}~节所述，模型在简单乃至中等难度任务上极易陷入“过度思考（Overthinking）”~\cite{chen2024overthinking}——在思维链前中段已推导出稳定答案后，仍持续生成大量重复验算、低收益自我质疑与循环反思词元，导致端到端延迟成倍膨胀。
+\end{enumerate}
+
+\subsection{内部状态信号载体选择与技术边界界定}
+\label{sec:internal:overview:boundary}
+
+要在线消除上述冗余，推理系统需要能够随解码推进实时反映“当前表征是否已收敛、历史上下文是否存在高冗余、后续推导是否仍在产生有效信息增量以及当前轨迹正确性置信度如何”的观测信号。相比输出层概率统计或外部文本验证器，直接以推理引擎原生维护的 KV Cache、注意力分布统计与层间隐藏状态演化作为信号载体，具备三方面显著优势：其一，\textbf{时序先导性}，内部状态在词元尚未完成全部层计算或尚未输出最终文本结论前即已演化成形，避免了输出侧指标的滞后性；其二，\textbf{数据零重复生成}，键值张量与注意力分数本身是自回归前向传播的固有副产物，直接复用无需重算历史前缀或进行多路径采样；其三，\textbf{物理可解释性与层次互补性}，底层统计量具有明确的几何与信息论含义，而旁路主动探针可进一步端到端聚合跨层历史语义，二者结合兼顾极低常态开销与关键点语义判别力。
+
+需要明确界定本章研究与成熟\textbf{前缀缓存复用（Prefix Cache）}技术之间的边界。以 SGLang 的 RadixAttention~\cite{zheng2024sglang} 为代表的前缀缓存复用通过基数树索引实现\textbf{跨请求、跨轮次}的精确离散词元前缀匹配，其优化目标在于消除重复系统提示词或共享历史对话的预填充重算；该技术已在现代推理引擎中高度成熟，\textbf{本文不将跨请求缓存复用本身作为创新点}。与之不同，本章聚焦于\textbf{单条请求解码执行路径内部}的在线状态感知与计算动态裁剪——即便请求之间不存在任何共享前缀，单条请求内部依然存在显著的深度/路径冗余、投机步长失配与长思考序列冗余。二者在优化维度上完全正交，本文方法可直接运行在启用了分页显存与前缀缓存复用的现代推理引擎（如 vLLM~\cite{kwon2023vllm}）之上。
+
+此外，为保证所提动态优化方法具备真实系统部署价值，本章确立如下四项\textbf{低侵入性与隔离性设计原则}：
+\begin{itemize}
+  \item \textbf{主权重冻结与无损性}：不修改或微调基础大语言模型的核心生成权重，确保未触发动态干预时模型的标准输出分布与原模型严格一致；
+  \item \textbf{主缓存只读隔离性}：状态采集或旁路探针仅以只读视图（或受控隔离分支）访问主生成器的 KV Cache，严禁向主生成缓存回写探针状态或污染原始张量内容；
+  \item \textbf{决策开销严格受限}：特征提取与在线判别的额外计算延迟和显存占用须远小于所节省的解码开销，避免“控制开销反超加速收益”的负优化；
+  \item \textbf{引擎执行路径兼容}：优化策略须充分考虑 vLLM 分页 KV Cache 与连续批处理（Continuous Batching）的运行约束，避免破坏显存块管理连续性或引发严重批内空转。
+\end{itemize}
+
+\subsection{总体闭环架构}
+\label{sec:internal:overview:arch}
+
+基于上述分析，本章构建了如图~\ref{fig:internal-arch}~所示的“多通道低侵入内部状态感知—在线融合判别—多路径动态执行控制”闭环架构。该架构在 vLLM 推理引擎的前向执行流旁侧挂载逻辑解耦的观测与控制模块：主解码通路保持基础模型的正常前向与分页 KV Cache 读写；感知层包含并行解耦的\textbf{通道一（零重训底层统计特征通道）}与\textbf{通道二（旁路隔离主动 KV 探针通道）}，前者以极低开销常态化提取注意力熵、KV 范数、表示漂移、缓存冗余相似度（在启用投机解码路径时叠加投机接受历史统计信号），后者在关键思考边界或高风险临界点按需触发，经门控低秩适配与只读缓存分支输出轨迹正确性置信度。两通道信号经轻量融合与门控模块驱动执行层在两类工作模式下的多粒度动态优化：
+\begin{enumerate}
+  \item \textbf{深度与计算路径级控制}（第~\ref{sec:internal:depth}~节）：在\textbf{无投机解码路径}下，提供受控层跳过与分页 KV 动态稀疏裁剪两类候选策略以压低单步前向计算与访存耗时；在\textbf{启用投机解码路径}下（可选扩展分支），利用叠加的内部状态与接受历史信号在线调节草稿步长 $K$，在严格保持目标验证分布无损的前提下提升有效接受吞吐；
+  \item \textbf{推理序列与长思考级控制}（第~\ref{sec:internal:thinking}~节）：作用于长思维链思考检查点，结合通道一的收敛冗余信号与通道二的正确性置信度构成\textbf{双门控早停机制}，在确认推理已收敛且置信度达标时低侵入注入思考结束标记，并在陷入错误循环时抑制盲目早停。
+\end{enumerate}
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+    >=stealth,
+    font=\footnotesize,
+    box/.style={draw, rounded corners=3pt, align=center, minimum height=0.85cm, inner sep=4pt},
+    engine/.style={box, fill=gray!10, line width=0.8pt},
+    sense/.style={box, fill=blue!6, line width=0.7pt},
+    ctrl/.style={box, fill=green!7, line width=0.7pt},
+    opt/.style={box, fill=orange!8, dashed, line width=0.7pt},
+    lbl/.style={font=\scriptsize, text=black!75}
+  ]
+    % 顶层：vLLM 主推理引擎
+    \node[engine, minimum width=13.2cm, minimum height=1.1cm] (engine) at (0, 5.2)
+      {\textbf{推理引擎主解码通路（vLLM / PagedAttention / 连续批处理）}\\[2pt]
+       {\scriptsize 冻结基础模型主干 \quad|\quad 分页 KV Cache（主缓存严格只读隔离） \quad|\quad 可选投机解码草稿/验证循环}};
+
+    % 中上层：多通道内部状态感知层
+    \draw[dashed, rounded corners=4pt, gray!70] (-6.7, 2.25) rectangle (6.7, 4.15);
+    \node[lbl, anchor=west] at (-6.55, 3.92) {\textbf{多通道低侵入内部状态感知层（第~\ref{sec:internal:signals}~节，支持消融独立开关）}};
+
+    \node[sense, minimum width=5.9cm, minimum height=1.2cm] (ch1) at (-3.45, 3.05)
+      {\textbf{通道一：零重训底层统计通道（常态高频）}\\[2pt]
+       {\scriptsize 注意力熵 $\tilde{H}$、KV 范数 $\tilde{\nu}$、表示漂移 $\Delta$、缓存相似度 $S_{\max}$}\\[-1pt]
+       {\scriptsize （启用投机路径时叠加：接受率 / 拒绝位置 / 草稿熵）}};
+
+    \node[sense, minimum width=5.9cm, minimum height=1.2cm] (ch2) at (3.45, 3.05)
+      {\textbf{通道二：旁路隔离主动 KV 探针通道（按需触发）}\\[2pt]
+       {\scriptsize 冻结主干 + 门控 Q/K/V LoRA + 只读分支 KV 隔离}\\[-1pt]
+       {\scriptsize 单步查询历史缓存，输出校准后的轨迹正确性置信度 $p_s^{\text{cal}}$}};
+
+    % 中层：轻量判别与多通道门控融合
+    \node[box, fill=yellow!10, minimum width=9.6cm, minimum height=0.82cm] (fuse) at (0, 1.32)
+      {\textbf{轻量在线判别与门控决策层}\\[1pt]
+       {\scriptsize 规则阈值 / 线性探针 / 单隐层 MLP \quad+\quad 滞回防抖 / 连续窗口 / 收敛-置信度双门控}};
+
+    % 底层：三类执行期动态控制器
+    \draw[dashed, rounded corners=4pt, gray!70] (-6.7, -1.65) rectangle (6.7, 0.45);
+    \node[lbl, anchor=west] at (-6.55, 0.22) {\textbf{单请求执行期多粒度动态控制层（第~\ref{sec:internal:depth}–\ref{sec:internal:thinking}~节）}};
+
+    \node[ctrl, minimum width=4.0cm, minimum height=1.25cm] (d1) at (-4.4, -0.75)
+      {\textbf{深度与路径级裁剪}\\[-1pt]
+       {\scriptsize （无投机常规路径）}\\[1pt]
+       {\scriptsize 候选 A：层跳过+KV 维护}\\[-1pt]
+       {\scriptsize 候选 B：分页动态稀疏}};
+
+    \node[opt, minimum width=4.0cm, minimum height=1.25cm] (d2) at (0.0, -0.75)
+      {\textbf{投机动态草稿控制}\\[-1pt]
+       {\scriptsize （投机路径补充扩展）}\\[1pt]
+       {\scriptsize 动态选择草稿步长 $K^*$}\\[-1pt]
+       {\scriptsize 保持目标验证无损分布}};
+
+    \node[ctrl, minimum width=4.0cm, minimum height=1.25cm] (d3) at (4.4, -0.75)
+      {\textbf{长思考自适应早停}\\[-1pt]
+       {\scriptsize （长思维链序列粒度）}\\[1pt]
+       {\scriptsize 双门控触发 \texttt{</think>} 注入}\\[-1pt]
+       {\scriptsize 识别并拦截错误循环早停}};
+
+    % 连线
+    \draw[->, thick] (-3.45, 4.65) -- node[lbl, left] {只读状态采集} (ch1.north);
+    \draw[->, thick] (3.45, 4.65) -- node[lbl, right] {按需只读分支查询} (ch2.north);
+    \draw[->, thick] (ch1.south) -- (-2.6, 1.73);
+    \draw[->, thick] (ch2.south) -- (2.6, 1.73);
+    \draw[->, thick] (-2.6, 0.91) -- (d1.north);
+    \draw[->, thick, dashed] (0.0, 0.91) -- (d2.north);
+    \draw[->, thick] (2.6, 0.91) -- (d3.north);
+
+    % 闭环反馈箭头（从右侧回连到引擎）
+    \draw[->, thick, black!70] (6.7, -0.75) -- (7.05, -0.75) -- (7.05, 5.2) -- (engine.east);
+    \node[lbl, rotate=90] at (7.28, 2.2) {低侵入执行控制回写（不污染主 KV）};
+  \end{tikzpicture}
+  \caption{基于多通道内部状态感知的推理过程动态优化总体闭环架构}
+  \label{fig:internal-arch}
+\end{figure}
+
+%-----------------------------------------------------------------------------
 \section{面向推理状态的低侵入内部信号提取}
 \label{sec:internal:signals}
 
-% TODO 低侵入性的量化标准（额外显存 / 额外延迟 / 是否改变推理路径），
-%      逐个说明候选信号的定义、计算开销与直觉解释：
+在将内部状态转化为推理控制决策之前，必须明确低侵入性的量化评估边界，定义物理含义清晰、计算代价可控的候选状态特征，并构建解耦的多通道感知架构与严格归因验证协议。
+
+为避免“低侵入”停留在定性描述层面，本章从三个可测维度对其进行量化约束：
+\begin{enumerate}
+  \item \textbf{额外显存占比} $\rho_M = \Delta M_{\text{sig}} / (M_{\text{kv}} + M_{\text{act}})$：状态采集与判别模块不应在全序列、全网络层上缓存高维隐藏张量，额外常驻显存仅限于滑动窗口内的标量统计量、紧凑摘要向量或轻量探针适配器参数；
+  \item \textbf{额外延迟占比} $\rho_T = \Delta T_{\text{sig}} / T_{\text{decode}}$：单步（或单检查点）信号提取与判别耗时占标准单步解码耗时的比例须控制在极低水平（目标为个位数百分比量级），且可通过降低采样频率（仅在选定代表层或思考步边界触发）进一步摊薄；
+  \item \textbf{推理路径零扰动性}：验证开启只读状态采集及挂接门控探针（不激活剪枝/早停动作）与原生推理引擎在相同输入与确定性采样下生成的逐词元 logits、输出序列及最终 KV Cache 精确一致。
+\end{enumerate}
 
 \subsection{核心内部状态信号定义}
 \label{sec:internal:signals:def}
 
-% TODO 涵盖以下四类统计量（按实验筛选结果取舍）：
-%   - 注意力熵（per-head attention 分布熵及其层深度特性）
-%   - 键值向量范数（K/V 向量范数统计）
-%   - 相邻 token / 思考步表示漂移（语义收敛、发散或循环重复程度）
-%   - 新 token 与缓存的最大相似度（重复/冗余特征，注意与 Prefix Cache 区分）
+围绕单步前向的深度收敛特性、投机起草的局部可预测性以及长序列推理的语义冗余特性，本章完整保留四类依托引擎原生 KV Cache、注意力计算与隐藏流的可解释基础统计信号，并在启用投机解码路径时补充一组零额外模型前向开销的投机过程统计信号。记第 $l$ 层、第 $h$ 个注意力头在解码步 $t$ 的查询、键、值向量分别为 $\mathbf{q}_t^{(l,h)}, \mathbf{k}_t^{(l,h)}, \mathbf{v}_t^{(l,h)} \in \mathbb{R}^{d_h}$，归一化自注意力权重分布为 $\boldsymbol{\alpha}_t^{(l,h)} = (\alpha_{t,1}^{(l,h)}, \dots, \alpha_{t,t}^{(l,h)})$，层输出隐藏状态为 $\mathbf{h}_t^{(l)} \in \mathbb{R}^{d}$。
 
-\subsection{轻量判别机制与信号有效性分析}
+\subsubsection{1. 注意力熵（Attention Entropy）}
+
+注意力分布反映了当前解码词元对历史上下文信息的聚焦程度。第 $l$ 层、第 $h$ 个注意力头在解码步 $t$ 的注意力熵及其长度归一化形式分别定义为：
+\begin{equation}
+  H_t^{(l,h)} = -\sum_{j=1}^{t} \alpha_{t,j}^{(l,h)} \log\!\left(\alpha_{t,j}^{(l,h)} + \varepsilon\right), \qquad
+  \tilde{H}_t^{(l,h)} = \frac{H_t^{(l,h)}}{\log(\max(t, 2))},
+  \label{eq:attn-entropy}
+\end{equation}
+其中 $\varepsilon > 0$ 为数值稳定项。引入 $\log t$ 归一化项的目的在于消除上下文长度增长带来的理论最大熵上界漂移，使不同序列长度下的熵值具有横向可比性。在此基础上，可在层内对各注意力头取均值与分位数聚合，得到层级的注意力聚焦特征 $\bar{H}_t^{(l)} = \frac{1}{H}\sum_{h=1}^{H} \tilde{H}_t^{(l,h)}$。
+
+\textbf{直觉解释与开销分析}：低注意力熵意味着模型将注意力高度锚定于少数关键前提或局部结构，通常对应高确定性的局部延续或已收敛的答案抽取；高且持续波动的注意力熵则表明模型仍在广泛检索历史信息、处于语义探索或不确定状态。在深度维度上，浅层注意力熵多反映局部语法搭配，中高层注意力熵更能体现语义推理聚焦度。需要指出的是，在 vLLM 默认采用的 FlashAttention-2~\cite{dao2024flashattention2} 或 FlashInfer~\cite{ye2025flashinfer} 等分块融合注意力算子中，完整注意力矩阵 $\boldsymbol{\alpha}_t^{(l,h)}$ 在片上 SRAM 计算完毕后即被丢弃，不会写回高带宽显存（HBM）；因此，工程部署时需在“限层旁路重算”“定制分块融合算子片上在线归约”或“基于页摘要近似估计”之间权衡延迟与实现复杂度。
+
+\subsubsection{2. 键值向量范数（Key-Value Vector Norm）}
+
+解码步 $t$ 生成的新键向量与值向量在写入分页 KV Cache 前即已位于片上或显存缓冲区中，其 $\ell_2$ 范数统计定义为：
+\begin{equation}
+  \nu_{K,t}^{(l,h)} = \left\|\mathbf{k}_t^{(l,h)}\right\|_2, \qquad
+  \nu_{V,t}^{(l,h)} = \left\|\mathbf{v}_t^{(l,h)}\right\|_2,
+  \label{eq:kv-norm}
+\end{equation}
+为削弱不同层或不同基础模型参数尺度带来的量纲差异，进一步定义其相对于近期滑动窗口 $\mathcal{W}_r(t) = \{t-W_r, \dots, t-1\}$ 的相对范数比值：
+\begin{equation}
+  \tilde{\nu}_{K,t}^{(l)} = \frac{\frac{1}{H_{\text{kv}}}\sum_{h} \nu_{K,t}^{(l,h)}}{\frac{1}{|\mathcal{W}_r(t)|}\sum_{j \in \mathcal{W}_r(t)} \frac{1}{H_{\text{kv}}}\sum_{h} \nu_{K,j}^{(l,h)} + \varepsilon},
+  \label{eq:kv-norm-rel}
+\end{equation}
+值向量相对范数 $\tilde{\nu}_{V,t}^{(l)}$ 按同式定义。
+
+\textbf{直觉解释与开销分析}：在缩放点积注意力机制中，键向量范数 $\|\mathbf{k}_t\|_2$ 直接决定了该词元作为历史锚点吸引后续查询注意力的潜在幅值，而值向量范数 $\|\mathbf{v}_t\|_2$ 则刻画了该位置对残差流输出贡献的信号强度。当模型进入常规模板续写或低信息量重复反思时，新生成词元的键值范数分布往往呈现低幅值平稳化或与历史均值高度趋同的统计模式。该信号仅需对当前步新写入的单个词元键值向量执行一次向量规约，时间复杂度为 $O(H_{\text{kv}} d_h)$，不涉及对历史长序列缓存的扫描，具有近乎零额外访存的极低侵入特性。
+
+\subsubsection{3. 相邻词元与思考步表示漂移（Representation Drift）}
+
+为同时服务于第~\ref{sec:internal:depth}~节的深度收敛判定与第~\ref{sec:internal:thinking}~节的思考序列收敛判定，本章在\textbf{层间（纵向）}与\textbf{步间（横向）}两个维度定义基于余弦距离的表示漂移信号：
+\begin{align}
+  \Delta_{\text{depth}}^{(l)}(t) &= 1 - \frac{\left\langle \mathbf{h}_t^{(l)},\, \mathbf{h}_t^{(l-1)} \right\rangle}{\left\|\mathbf{h}_t^{(l)}\right\|_2 \left\|\mathbf{h}_t^{(l-1)}\right\|_2 + \varepsilon},
+  \label{eq:drift-depth} \\
+  \Delta_{\text{step}}(s) &= 1 - \frac{\left\langle \bar{\mathbf{u}}_{s},\, \bar{\mathbf{u}}_{s-1} \right\rangle}{\left\|\bar{\mathbf{u}}_{s}\right\|_2 \left\|\bar{\mathbf{u}}_{s-1}\right\|_2 + \varepsilon},
+  \label{eq:drift-step}
+\end{align}
+其中式~\eqref{eq:drift-depth} 衡量解码步 $t$ 经过第 $l$ 层变换后隐藏状态的更新幅度；式~\eqref{eq:drift-step} 中 $\bar{\mathbf{u}}_s$ 表示第 $s$ 个思考步（或固定长度词元块）内由选定监测层的隐藏状态或值向量池化而成的紧凑摘要向量，用以衡量相邻思考步之间的语义演化幅度。进一步地，亦可考察单步内相邻词元的局部表示漂移 $\Delta_{\text{tok}}^{(l)}(t) = 1 - \cos(\mathbf{h}_t^{(l)}, \mathbf{h}_{t-1}^{(l)})$。
+
+\textbf{直觉解释与开销分析}：在纵向维度上，若 $\Delta_{\text{depth}}^{(l)}(t)$ 在中浅层连续保持极低水平，说明当前残差流更新已趋于饱和，后续深层变换对表征的边际修正有限，构成层跳过/早退的直接几何信号；在横向维度上，当长思维链推进新推导步骤时，$\Delta_{\text{step}}(s)$ 通常维持较高水平，而当模型完成核心推理并进入结论固化或机械重复阶段时，步间语义漂移显著收敛。计算表示漂移仅需保留上一层或上一个思考块的单个摘要向量，时间与空间复杂度均为 $O(d)$，不随上下文总长度 $t$ 增长。
+
+\subsubsection{4. 新词元与历史缓存的最大相似度（Cache Redundancy Similarity）}
+
+在长思维链推理中，模型发生过度思考时经常围绕既有思路进行换词复述或重复验算。此时相邻步的局部漂移未必始终为零，但新生成状态往往与较早的某个历史思考阶段高度重合。为此，定义当前状态与历史缓存集合的最大余弦相似度：
+\begin{equation}
+  S_{\max}^{(l)}(t) = \max_{j \in \mathcal{I}_{\text{hist}}(t)} \frac{\left\langle \mathbf{z}_t^{(l)},\, \mathbf{z}_j^{(l)} \right\rangle}{\left\|\mathbf{z}_t^{(l)}\right\|_2 \left\|\mathbf{z}_j^{(l)}\right\|_2 + \varepsilon},
+  \label{eq:cache-sim}
+\end{equation}
+其中 $\mathbf{z}_t^{(l)}$ 可取第 $l$ 层的键值拼接表示或思考块/分页级均值键向量，$\mathcal{I}_{\text{hist}}(t) = \{1, \dots, t - \delta_{\text{loc}}\}$ 通过设置局部排斥半径 $\delta_{\text{loc}}$ 过滤紧邻词元的自然句法连续性，从而聚焦于跨越若干步之后的\textbf{中长程语义回环与重复冗余}。
+
+\textbf{直觉解释与开销分析}：若直接对逐词元完整历史缓存执行精确扫描，计算复杂度为 $O(t \cdot d)$；为满足低侵入性约束，工程上可依托 vLLM 原生的\textbf{分页块（Page）或思考步骤摘要}维护历史键向量的粗粒度代表向量（例如每 $B$ 个词元或每个思考步聚合一个归一化摘要向量），将检索复杂度由 $O(t \cdot d)$ 降至 $O((t/B) \cdot d)$，同时与 PagedAttention 的物理块元数据组织保持一致。需再次强调，此处计算的连续隐空间语义冗余相似度旨在诊断单请求内部的重复思考，与 Prefix Cache 基于词元 ID 的跨请求精确前缀匹配存在本质区别。
+
+\subsubsection{5. 投机解码路径扩展信号组（启用投机时可选叠加）}
+
+当推理引擎运行于投机解码模式（如 vLLM 挂载 EAGLE-3 草稿头）时，在不引入任何额外目标模型前向计算的前提下，可直接采集上一验证轮已产生的投机过程状态向量 $\mathbf{z}_r^{\text{spec}}$ 作为补充信号组，包括：上一轮被接受词元数 $a_{r-1}$、最近 $W_s$ 轮滑动平均接受率 $\bar{\rho}_{r-1}$、接受长度方差 $\sigma^2_{a,r-1}$ 以及草稿分布词元熵 $H_{\text{draft}}$。该组信号与前述目标模型隐藏状态/键值统计特征（仅使用当前决策时刻已完成验证计算的历史信息，严格杜绝未来信息泄漏）拼接后，共同服务于第~\ref{sec:internal:depth:spec}~节的动态草稿步长控制。
+
+表~\ref{tab:internal-signals}~汇总了上述核心内部状态信号的信息载体、计算与存储复杂度、所反映的推理语义以及在真实推理引擎中的主要采集约束。
+
+\begin{table}[htbp]
+  \centering
+  \caption{低侵入内部状态信号的定义载体、复杂度与推理语义汇总}
+  \label{tab:internal-signals}
+  \small
+  \begin{tabular}{@{}p{2.1cm}p{2.2cm}p{2.1cm}p{3.2cm}p{3.2cm}@{}}
+    \toprule
+    信号类别 & 底层载体 & 单步/块开销 & 反映的推理状态语义 & 引擎采集约束 \\
+    \midrule
+    注意力熵 $\tilde{H}_t^{(l)}$ & 注意力权重分布 $\boldsymbol{\alpha}_t^{(l,h)}$ & 采样层 $O(t)$ 或片上单遍归约 & 上下文聚焦度与预测不确定性；区分探索与收敛 & 融合注意力算子默认不物化全矩阵，需限层/片上归约或页摘要近似 \\
+    键值向量范数 $\tilde{\nu}_{K,t}^{(l)}, \tilde{\nu}_{V,t}^{(l)}$ & 新写入的 $\mathbf{k}_t^{(l,h)}, \mathbf{v}_t^{(l,h)}$ & $O(H_{\text{kv}} d_h)$，无历史扫描 & 词元作为注意力锚点与残差更新的信号强度 & 仅作用于当前步新向量，几乎零额外访存开销 \\
+    表示漂移 $\Delta_{\text{depth}}, \Delta_{\text{step}}$ & 残差流 $\mathbf{h}_t^{(l)}$ 或步级摘要 $\bar{\mathbf{u}}_s$ & $O(d)$，仅存单份前序状态 & 纵向层间收敛度；横向思考步的语义推进幅度 & 需避免缓存全序列激活，仅保留邻接层/前序块摘要 \\
+    缓存最大相似度 $S_{\max}^{(l)}$ & 历史块/步级键值摘要 & 块级 $O((t/B)d)$ & 跨步中长程语义重复与反思打转冗余度 & 须排除局部窗口 $\delta_{\text{loc}}$，并与 Prefix Cache 严格区分 \\
+    投机过程信号 $\mathbf{z}_r^{\text{spec}}$（可选） & 上轮验证结果与草稿分布 & $O(1)$，纯标量统计 & 局部上下文的草稿对齐度与可投机深度 & 仅在投机解码路径启用；严格只使用已验证历史信息 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textbf{融合注意力算子下的两阶段渐进采集策略}：针对 vLLM 后端默认采用 FlashAttention/FlashInfer 融合内核、不显式物化完整注意力矩阵的工程约束，本章对注意力熵采用\textbf{两阶段渐进采集与消融驱动部署}方案：（1）在原型验证与信号消融阶段，于可观测注意力后端或限层旁路中精确计算四类基础统计特征（含精确注意力熵），系统量化注意力熵相对其余三类零内核改动信号的边际信息增益；（2）在 vLLM 端到端系统部署阶段，若消融证实注意力熵贡献显著，则采用分页键摘要近似熵或定制 Triton 分块内核片上在线归约加以落地；若其余三类低开销信号已足以支撑目标判别精度，则直接降级关闭注意力熵采集，以零内核改造代价实现最优系统收益。
+
+% TODO [实验回填]: 结合第 5 章信号消融结果，在此补充默认监测层集合、滑动窗口长度及注意力熵最终部署态（保留/近似/降级）的实证索引。
+
+\subsection{多通道内部状态感知架构与轻量判别机制}
 \label{sec:internal:signals:probe}
 
-% TODO
-%   - 对比最简方案（阈值规则 / 线性层 / 单层 MLP）与复杂方案的训练与部署成本，
-%     若复杂方案无显著增益则采用最简方案
-%   - 通过可控实验（如不同层深度截断、过度思考样本对比）验证单信号与组合信号的可分性
+获取内部状态表征后，如何将其转化为准确、低开销且可解释的在线执行控制信号，面临“低开销统计特征表达力有限”与“有监督语义探针触发开销偏高”之间的典型权衡。承接第~\ref{sec:related:internal:kvprobe}~节的分析，本章并不将两类路线视为互斥选项，而是将其整合为\textbf{解耦的多通道内部状态感知架构（Multi-Channel Internal-State Perception）}：两条通道分别承担不同频率与语义深度的感知职责，并在执行控制层协同融合，同时支持在消融实验中逐组件独立开关与归因对比。
 
+\subsubsection{通道一：零重训底层统计通道（常态高频监测）}
+
+设第 $t$ 步（或第 $s$ 个思考检查点）采集的底层统计特征向量为 $\mathbf{z}_t^{\text{stat}} \in \mathbb{R}^{p}$（由表~\ref{tab:internal-signals}~中基础统计量拼接而成；在投机解码路径下拼接 $\mathbf{z}_r^{\text{spec}}$，总维度 $p$ 通常为十余维至数十维）。通道一运行于高频解码步或每个检查点，遵循“如无显著增益则采用最简方案”的原则，支持三档可替换的极简判别器阶梯：
+\begin{enumerate}
+  \item \textbf{免训练规则阈值判别器}：对归一化后的核心统计量施加单指标阈值或固定线性加权得分 $g_{\text{rule}}(\mathbf{z}_t^{\text{stat}}) = \mathbf{w}_{\text{fix}}^{\top}\mathbf{z}_t^{\text{stat}}$，完全无需参数训练，跨模型迁移成本最低；
+  \item \textbf{轻量线性探针（Logistic / Ridge Probe）}：拟合 $g_{\text{lin}}(\mathbf{z}_t^{\text{stat}}) = \sigma(\mathbf{w}^{\top}\mathbf{z}_t^{\text{stat}} + b)$，仅含 $p+1$ 个可学习参数，推理期单次判别为微秒级点积，权重 $\mathbf{w}$ 具备直接的特征归因解释力；
+  \item \textbf{轻量单隐层感知机（Shallow MLP）}：引入单隐层非线性映射 $g_{\text{mlp}}(\mathbf{z}_t^{\text{stat}}) = \sigma(\mathbf{W}_2 \phi(\mathbf{W}_1 \mathbf{z}_t^{\text{stat}} + \mathbf{b}_1) + b_2)$，用于检验特征间非线性交互是否带来超越线性判别的净增益。
+\end{enumerate}
+
+\subsubsection{通道二：旁路隔离的主动 KV 探针通道（关键点按需复核）}
+
+底层统计通道擅长以极低开销捕捉收敛趋势、局部平稳度与结构重复性，却难以直接判别当前推理轨迹在语义逻辑上是否真实正确（例如模型在错误思路上快速陷入自信循环时，统计特征同样可能呈现高收敛、高重复表象）。为此，通道二引入借鉴 OTV~\cite{zhuang2026otv} 思想的旁路主动 KV 探针机制：通过可学习专用探针嵌入向量 $\mathbf{e}_{\text{probe}} \in \mathbb{R}^{d}$、仅在验证上下文激活的门控低秩适配器（Gated Q/K/V LoRA）以及轻量回归头 $g_{\text{head}}$，在关键检查点或通道一触发候选动作时执行单步前向，主动查询历史 KV Cache 并输出校准后的轨迹正确性置信度 $p_s^{\text{cal}} \in [0, 1]$。
+
+为严格满足第~\ref{sec:internal:overview:boundary}~节提出的隔离性约束，通道二在计算路径上施加两项结构保证：
+\begin{enumerate}
+  \item \textbf{上下文门控低秩适配}：冻结基础模型全部原始权重，在各层自注意力的 $\mathbf{W}_Q, \mathbf{W}_K, \mathbf{W}_V$ 投影上挂载上下文受控的门控低秩分支：
+    \begin{equation}
+      \mathbf{W}'(\mathbf{x}) = \mathbf{W}_{\text{base}}\mathbf{x} + \mathbb{I}[\text{probe\_ctx}] \cdot \frac{\alpha}{r}\mathbf{B}\mathbf{A}\mathbf{x},
+      \label{eq:gated-lora}
+    \end{equation}
+    其中指示函数 $\mathbb{I}[\text{probe\_ctx}]$ 仅在探针查询上下文内取值为 $1$，常规自回归生成时恒为 $0$，保证即便适配器参数非零更新后亦不对主生成 logits 产生任何数值扰动；
+  \item \textbf{主缓存只读分支隔离}：发起探针查询前，为探针分支建立与主生成缓存隔离的只读键值访问视图，探针词元自身在各层产生的键值仅追加至私有分支并随单次验证结束即刻释放，绝不回写主生成器的 KV Cache。
+\end{enumerate}
+
+在多通道协同运行中，通道二并非在每个解码词元上高频调用，而是采用\textbf{事件驱动的按需触发策略}（仅在通道一检测到长思考收敛候选点或高风险边界时启动单步查询），从而将单步全层探针的计算开销分摊至整个长序列，兼顾语义判别精度与端到端低延迟。
+
+\subsubsection{多通道消融解耦与严格归因评估协议}
+
+由于通道一与通道二接口严格解耦，该架构天然支持在第~\ref{chap:evaluation}~章开展细粒度组件消融——分别评估仅启用通道一（及其内部规则/线性/MLP 阶梯）、仅启用通道二、通道一+通道二协同融合，以及将通道二替换为参数量匹配的隐藏状态直接读出头时的精度与开销权衡。需要诚实指出的是，在前期小规模控制变量预研（基于 SmolLM2-135M 与 Qwen2.5-Coder-1.5B）中观察到，主动 KV 探针虽能从响应末端 KV Cache 读出与最终正确性相关的信号，但在小样本或较早前缀阶段易受序列长度、题目难度分布与随机种子波动影响，且未必稳定超越参数量匹配的隐藏状态读出头或长度/位置基线。这一早期发现直接促使本章制定如下严格归因评估协议，以规避内部状态探针研究中常见的伪相关陷阱：
+\begin{itemize}
+  \item \textbf{强对照基线约束}：所有通道与判别方案均须与\textbf{长度/位置基线}（仅使用当前 token 位置与步骤索引）、\textbf{输出侧词元熵基线}及\textbf{参数量匹配的隐藏状态读出头}在相同数据切分与预算下对照，量化内部状态信号相对表层指标的真实净增益；
+  \item \textbf{原题级严格切分与同前缀配对评估}：严格按原始题目 ID 划分训练、校准与测试集，防止同一题目的不同采样轨迹跨集合泄漏；并在包含正负混合轨迹的同一题目或同一推理前缀组内计算\textbf{题内 AUROC 与同前缀配对准确率}，剥离题目固有难度与长度差异的混淆效应；
+  \item \textbf{独立校准与概率可解释性}：明确区分排序能力（AUROC、AP）与概率校准质量（Brier Score、ECE）。当训练采用类别加权损失时，原始输出分数须在独立校准集上拟合单调校准映射（如正斜率 Platt Scaling）并确定决策阈值，再在完全未触碰的测试集上报告最终指标。
+\end{itemize}
+
+上述多通道各独立组件及其组合在目标推理模型上的信号可分性、同前缀配对排序与开销消融结果，将在第~\ref{chap:evaluation}~章集中汇报与分析。
+
+% TODO [实验回填]: 第 5 章多通道信号有效性及组件消融实验定稿后，按需补充 1–2 句核心定性结论并交叉引用具体实验小节/表格。
+
+%-----------------------------------------------------------------------------
 \section{网络深度与计算路径级动态优化}
 \label{sec:internal:depth}
 
-% TODO 基于内部状态信号的层/路径级执行优化（如 Early Exit / 层跳过 / 动态稀疏）：
-%   1. 问题与约束：在自回归解码中，如何处理早退/层跳过带来的 KV Cache 缺失或状态不一致问题
-%   2. 内部状态驱动的触发机制：逐层/分块置信度收敛判定、KV 近似填充或重用策略、
-%      与现有推理引擎（PagedAttention / 连续批处理）的集成方式
-%   3. 决策开销与稳定性：额外延迟占比、滞回/平滑窗口抑制误跳过，以及精度-速度权衡
+本节面向 vLLM 推理引擎的执行底座，着眼于压低解码阶段单位生成词元的平均耗时（$\overline{\text{TPOT}}$），分别针对\textbf{无投机解码路径}与\textbf{启用投机解码路径}设计基于内部状态信号的动态计算路径优化机制，并系统分析其 KV 一致性约束、批处理兼容性及净加速边界。
 
+\subsection{自回归解码下深度裁剪的核心系统约束}
+\label{sec:internal:depth:constraints}
+
+将浅层早退与路径裁剪思想落地到 vLLM 这类生产级自回归推理引擎时，必须直面两项在传统静态分析中常被忽略的底层系统约束：
+
+\begin{enumerate}
+  \item \textbf{深层 KV Cache 缺失与误差累积}：假设解码步 $t$ 在浅层 $l^* < L$ 提前退出并直接输出词元 $y_t$，则第 $l^*+1$ 至第 $L$ 层并未执行前向传播，导致分页显存池中缺失对应物理槽位的键/值条目 $\{(\mathbf{k}_t^{(l)}, \mathbf{v}_t^{(l)})\}_{l=l^*+1}^{L}$。在后续解码步 $t' > t$ 中，若新词元需要执行至深层 $l > l^*$，其自注意力计算将面对残缺的历史缓存。若简单将缺失位置置零或屏蔽，会破坏上下文语义连续性并造成深层表示偏移；若在后续步骤临时触发深层重算，又会导致不可预测的尾部延迟尖刺。
+  \item \textbf{连续批处理内的执行深度异步性}：在 vLLM 的迭代级连续批处理调度下，同一执行批次中的 $B$ 条并发请求处于不同文本语境与预测难度。若逐请求各自在不同层 $l_b^*$ 独立早退，则会破坏批量矩阵乘法的规整张量形状：早退请求要么被迫在深层继续空转等待，要么需要频繁执行样本重排（Scatter/Gather）与变长页表重映射，在中小批大小或低早退比例下反而可能抵消计算裁剪带来的理论加速。
+\end{enumerate}
+
+\subsection{无投机路径下的双候选动态裁剪机制}
+\label{sec:internal:depth:mechanism}
+
+为兼顾加速收益、精度保持与 vLLM 引擎执行兼容性，本章在无投机常规解码路径下围绕\textbf{检查点收敛判定}构建了两类互补的候选执行裁剪机制（二者在原型实现中均予保留，由第~\ref{chap:evaluation}~章实测收益与精度权衡确定适用域）。
+
+\subsubsection{1. 检查点收敛判定与滞回防抖机制}
+
+在全部 $L$ 层逐层执行早退判断不仅增加分支控制开销，而且极浅层往往尚未完成基本语义组合，极少具备安全早退条件。因此，机制仅在预设的离散检查点层集合 $\mathcal{L}_{\text{chk}} = \{l_1, l_2, \dots, l_K\} \subset \{1, \dots, L\}$ 上采集通道一定义的纵向内部状态信号（层间表示漂移 $\Delta_{\text{depth}}^{(l)}(t)$、层级注意力熵 $\bar{H}_t^{(l)}$ 及键值范数平稳度），输出当前层收敛置信得分 $c_t^{(l)} \in [0, 1]$。
+
+为抑制单步解码中由标点、实体切换或局部概率抖动引发的误跳过，引入\textbf{滑动指数平滑与双阈值滞回机制}：
+\begin{equation}
+  \bar{c}_t^{(l)} = \beta \cdot c_t^{(l)} + (1 - \beta) \cdot \bar{c}_{t-1}^{(l)}, \qquad \beta \in (0, 1],
+  \label{eq:ema-conf}
+\end{equation}
+设定进入动态裁剪模式的高阈值 $\tau_{\text{enter}}$ 与退回全层计算的低阈值 $\tau_{\text{exit}}$（满足 $\tau_{\text{exit}} < \tau_{\text{enter}}$）。仅当平滑置信度持续满足触发条件时才启用裁剪；一旦检测到表示漂移骤增或置信度跌破 $\tau_{\text{exit}}$，立即回退至全深度精确前向计算，防止复杂词元产生连锁精度退化。
+
+\subsubsection{2. 候选机制 A：受控层跳过与 KV 一致性维护}
+
+在早退或中间层块跳过触发时，针对被跳过层 $l \in (l^*, L]$ 的键值缓存缺失与批处理异步问题，重点考察三类工程维护策略的精度-开销权衡：（1）\emph{浅层状态轻量键值投影（KV-Only Projection）}，利用退出层隐藏状态 $\mathbf{h}_t^{(l^*)}$ 仅执行深层轻量线性投影（计算 $W_K^{(l)}, W_V^{(l)}$ 写入分页 KV 槽位，跳过计算与权重访存占主导的 FFN 与全量注意力读写），以较小代价维持历史缓存维度与语义完整性；（2）\emph{批级对齐与分桶跳过}，在 vLLM 连续批处理中依据批内请求的最小公共安全退出深度或高比例收敛阈值统一跳过公共层块，避免张量碎片化；（3）\emph{延迟批量补算（Deferred Fill）}，将连续早退词元缓存并在后续需要深层计算时以小规模预填充式矩阵运算一次性补齐深层键值，以计算密集操作摊薄访存开销。
+
+\subsubsection{3. 候选机制 B：分页 KV 粒度的动态稀疏注意力裁剪}
+
+在长上下文解码显著受限于显存带宽的场景下，即使保持完整网络深度 $L$ 不变，亦可直接依托 vLLM 的 PagedAttention 物理页表结构，在每个物理页写满时顺带维护极轻量的页级键向量统计摘要（如页均值键向量、键范数及通道极值界，借鉴 Quest~\cite{tang2024quest} 的页级元数据设计）。在解码步 $t$，结合当前查询向量 $\mathbf{q}_t^{(l,h)}$ 与通道一的缓存冗余相似度元数据，动态估计各物理页的注意力贡献上界并仅加载 Top-$K$ 高相关物理页参与注意力计算，跳过低贡献历史页的 HBM 访存。该策略既不永久驱逐任何历史 KV 数据（避免不可逆信息丢失），又天然不存在深层 KV 缺失问题，与 vLLM 分页块表和连续批处理高度兼容。
+
+\subsection{投机解码路径下的状态感知动态草稿控制（补充扩展）}
+\label{sec:internal:depth:spec}
+
+当 vLLM 部署配置启用了投机解码加速路径（例如以目标大模型搭配特征级投机头 EAGLE-3~\cite{li2025eagle3}）时，单步解码的加速主导机制由“逐词元缩减层深”转为“多词元起草与单次并行验证”。为此，本章将内部状态感知自然扩展至投机执行路径，构成无投机裁剪之外的可选补充控制分支。
+
+在传统静态投机解码中，每轮固定起草 $K$ 个候选词元并提交目标模型并行验证。为克服固定草稿长度在不同上下文难度下的效率失配，本扩展机制复用上一轮目标模型验证阶段\textbf{已经完成计算}的内部状态特征（最后接受词元所在位置的隐藏状态范数、层间表示漂移、局部注意力/词元熵）并叠加第~\ref{sec:internal:signals:def}~节定义的投机过程扩展信号组 $\mathbf{z}_r^{\text{spec}}$（上一轮接受数、滑动接受率、拒绝位置与草稿熵），形成联合状态向量 $\tilde{\mathbf{z}}_r$。
+
+设 vLLM 运行时支持的候选草稿长度集合为 $\mathcal{K} = \{0, k_1, \dots, k_{\max}\}$（其中 $k=0$ 表示当前上下文高度不确定，暂时关闭本轮投机并退回标准单步解码）。轻量吞吐/接受估计器基于 $\tilde{\mathbf{z}}_r$ 预测不同候选步长 $k \in \mathcal{K}$ 下的期望有效推进词元数 $\mathbb{E}[\Delta n(k) \mid \tilde{\mathbf{z}}_r]$，并结合离线剖析标定的各步长实测总耗时 $\hat{c}(k) = \hat{c}_{\text{draft}}(k) + \hat{c}_{\text{verify}}(k) + \hat{c}_{\text{ctrl}}$（含草稿起草、目标并行验证与控制器开销），在线选择期望吞吐最优的草稿长度：
+\begin{equation}
+  k_r^* = \arg\max_{k \in \mathcal{K}} \frac{\mathbb{E}\!\left[\Delta n(k) \mid \tilde{\mathbf{z}}_r\right]}{\hat{c}(k)}.
+  \label{eq:spec-k-opt}
+\end{equation}
+
+需要严格强调的是，该动态步长控制机制恪守\textbf{分布无损约束}：仅改变每轮提交验证的候选草稿长度 $k_r^*$，完整保留标准目标模型并行验证与拒绝/残差采样语义，绝不跳过目标验证、不放宽接受准则、亦不篡改目标模型的输出概率分布。此外，在实验验证中须将其与\textbf{仅基于历史接受率的控制器（History-only Adaptive）}及\textbf{固定最优步长基线}严格对照，以检验目标模型内部状态特征是否提供了超越纯接受历史的净吞吐增益。
+
+\subsection{决策开销建模与适用条件分析}
+\label{sec:internal:depth:overhead}
+
+在无投机路径下，引入内部状态感知与深度/路径动态裁剪后的单步解码耗时可分解为：
+\begin{equation}
+  T_{\text{step}}^{\text{opt}} = T_{\text{exec}}(\tilde{L}, \tilde{C}) + T_{\text{sig}} + T_{\text{ctrl}} + T_{\text{kv-fix}},
+  \label{eq:step-overhead}
+\end{equation}
+其中 $T_{\text{exec}}(\tilde{L}, \tilde{C})$ 为裁剪至有效计算层数 $\tilde{L} \le L$ 与有效访存缓存量 $\tilde{C} \le C$ 后的主前向耗时，$T_{\text{sig}}$ 为检查点内部状态采集开销，$T_{\text{ctrl}}$ 为轻量判别与分支调度开销，$T_{\text{kv-fix}}$ 为 KV 补齐或页索引筛选开销。实现净端到端加速的必要条件为：
+\begin{equation}
+  \Delta T_{\text{saved}} = T_{\text{exec}}(L, C) - T_{\text{exec}}(\tilde{L}, \tilde{C}) > T_{\text{sig}} + T_{\text{ctrl}} + T_{\text{kv-fix}}.
+  \label{eq:net-speedup}
+\end{equation}
+同理，在启用投机解码路径时，动态步长控制器产生的净收益亦须满足单轮有效推进吞吐严格高于固定步长基线与纯历史自适应基线。由式~\eqref{eq:net-speedup} 可直接识别本节方法的两类\textbf{负条件边界}：第一，在极短上下文或计算受限的大批处理场景下，分页稀疏页表筛选或同步分支开销可能抵消访存节省；第二，在持续高不确定性语境中，若浅层早退率或动态步长收益接近于零，持续执行检查点判别将带来纯开销净增。因此，控制器内置运行期收益监测开关，当滑动窗口内实测净收益低于阈值时自动降级旁路，平滑退回 vLLM 标准执行路径。
+
+算法~\ref{alg:vllm-path-opt}~汇总了面向 vLLM 推理引擎的内部状态感知执行路径动态控制流程，统一覆盖无投机常规路径（双候选策略 A/B 切换与运行期负条件降级）以及启用投机解码路径下的无损动态草稿步长控制。
+
+\begin{algorithm}[htbp]
+  \caption{面向 vLLM 的内部状态感知解码路径动态优化算法}
+  \label{alg:vllm-path-opt}
+  \begin{algorithmic}[1]
+    \Require 当前解码步 $t$（或投机轮 $r$）、冻结基础模型 $\mathcal{M}$（$L$ 层）、分页键值缓存 $\mathcal{C}$、检查点层集合 $\mathcal{L}_{\text{chk}}$、滞回阈值 $(\tau_{\text{enter}}, \tau_{\text{exit}})$、候选步长集 $\mathcal{K}$、运行模式 $\text{mode} \in \{\text{Skip}, \text{Sparse}, \text{Spec}\}$、思考检查点标志 $\text{is\_think\_chk}$
+    \Ensure 当前步输出词元（或本轮接受词元序列）及更新后的主缓存 $\mathcal{C}$
+    \If{运行期收益监测开关指示近窗净收益低于降级下限}
+      \State 执行 vLLM 标准全层/固定步长前向传播并返回结果 \Comment{负条件自动旁路降级}
+    \EndIf
+    \If{$\text{mode} = \text{Spec}$} \Comment{启用投机解码路径（如 EAGLE-3）}
+      \State 复用上轮目标验证产生的隐藏/KV 状态特征并拼接投机历史信号 $\mathbf{z}_r^{\text{spec}}$，构造 $\tilde{\mathbf{z}}_r$
+      \State 按式~\eqref{eq:spec-k-opt} 计算最优草稿步长 $k_r^* \gets \arg\max_{k \in \mathcal{K}} \mathbb{E}[\Delta n(k) \mid \tilde{\mathbf{z}}_r] / \hat{c}(k)$
+      \If{$k_r^* = 0$}
+        \State 执行单步目标模型标准前向并采样输出 1 个词元
+      \Else
+        \State 草稿头连续起草 $k_r^*$ 个候选词元并提交目标模型 $\mathcal{M}$ 并行验证
+        \State 执行标准无损拒绝/残差采样，更新主缓存 $\mathcal{C}$ 与投机历史队列 $\mathbf{z}_{r+1}^{\text{spec}}$
+      \EndIf
+      \State \Return 本轮接受词元序列与更新后的 $\mathcal{C}$
+    \EndIf
+    \State $\mathbf{h} \gets \mathbf{h}_t^{(0)}$ \Comment{无投机常规解码路径}
+    \For{$l = 1$ \textbf{to} $L$}
+      \If{$\text{mode} = \text{Sparse}$} \Comment{候选机制 B：分页 KV 粒度动态稀疏}
+        \State 基于查询 $\mathbf{q}_t^{(l)}$ 与分页键摘要元数据筛选 Top-$K$ 物理页并执行稀疏注意力，更新 $\mathbf{h}$ 与 $\mathcal{C}^{(l)}$
+      \Else
+        \State 执行第 $l$ 层标准注意力与前馈网络变换，更新 $\mathbf{h}$ 与 $\mathcal{C}^{(l)}$
+        \If{$l \in \mathcal{L}_{\text{chk}}$ \textbf{and} \textbf{not} $\text{is\_think\_chk}$} \Comment{思考检查点步强制全层无偏前向}
+          \State 通道一采集纵向内部信号 $(\Delta_{\text{depth}}^{(l)}, \bar{H}_t^{(l)}, \tilde{\nu}_t^{(l)})$，按式~\eqref{eq:ema-conf} 更新平滑置信度 $\bar{c}_t^{(l)}$
+          \If{$\bar{c}_t^{(l)} \ge \tau_{\text{enter}}$ 且满足批级安全对齐条件} \Comment{候选机制 A：受控层跳过}
+            \State 对剩余深层 $l' \in \{l+1, \dots, L\}$ 执行轻量 KV 一致性维护（如 KV-Only 投影或延迟补算标记）
+            \State \textbf{break} \Comment{提前退出深层计算}
+          \ElsIf{$\bar{c}_t^{(l)} < \tau_{\text{exit}}$}
+            \State 保持全深度精确计算模式直至后续重新达标
+          \EndIf
+        \EndIf
+      \EndIf
+    \EndFor
+    \State 由最终隐藏状态 $\mathbf{h}$ 经语言模型头采样词元 $y_t$，更新分页摘要元数据与收益滑动窗口
+    \State \Return $y_t$ 与更新后的 $\mathcal{C}$
+  \end{algorithmic}
+\end{algorithm}
+
+% TODO [实验回填]: 待 vLLM 上完成候选机制 A、候选机制 B 与投机扩展路径的实测对照后，
+%                  回填最优检查点层集合 L_chk、候选步长集 K 及最终推荐组合的交叉引用（第 5 章）。
+
+%-----------------------------------------------------------------------------
 \section{推理序列与长思考过程的自适应跳过}
 \label{sec:internal:thinking}
 
-% TODO 基于内部状态信号的序列级/思考过程级优化（面向长 CoT / Reasoning LLMs）：
-%   1. 过度思考（Overthinking）现象分析：模型在内部表征已收敛或陷入重复反思后继续生成冗余思考 token
-%   2. 信号驱动的长思考跳过与早停机制：结合注意力熵、表示漂移与重复相似度在线判定思考收敛，
-%      动态触发提前退出思考段（如注入思考结束标记）或跳过冗余反思步，给出阈值标定与误触发代价
-%   3. 与第 \ref{sec:internal:depth} 节的分工与协同（单步前向算多深 vs 整条推理链想多长）
-%   4. 失败模式分析：难题误截断、强格式化输出、多轮对话等失效场景与局限
+第~\ref{sec:internal:depth}~节着眼于压低单个输出词元的平均生成耗时（$\overline{\text{TPOT}}$），但在面向复杂数学、逻辑与代码任务的长思维链推理模型（如 Qwen 系列与 DeepSeek-R1 系列开源推理模型）中，端到端延迟的主导矛盾往往更突出地表现为模型为简单或已收敛问题生成了数千词元的冗长思考序列。本节依托第~\ref{sec:internal:signals}~节构建的多通道内部状态感知架构，提出面向长思考过程的“收敛冗余度—正确性置信度”双门控自适应早停机制。
 
+\subsection{长思维链过度思考的阶段演化与状态机理}
+\label{sec:internal:thinking:overthinking}
+
+针对推理大模型普遍存在的过度思考现象~\cite{chen2024overthinking}，从内部表征随思考步骤演化的视角出发，可将一条长思维链的生成轨迹抽象划分为三个具有显著统计差异的阶段：
+
+\begin{enumerate}
+  \item \textbf{有效探索阶段（Active Exploration）}：模型围绕问题条件展开拆解、列式与中间推导。该阶段相邻思考步之间持续引入新的语义变量与逻辑关系，表现为步间表示漂移 $\Delta_{\text{step}}(s)$ 处于较高水平，新思考步与历史缓存的最大相似度 $S_{\max}$ 较低，注意力分布随推导焦点不断迁移。
+  \item \textbf{语义收敛阶段（Semantic Convergence）}：关键推导链条已经闭合，最终答案在模型中高层隐藏表示中趋于稳定（与第~\ref{sec:related:internal:kvprobe}~节所述“推理模型在输出最终答案前其内部状态已编码正确性与答案信号”~\cite{zhang2025reasoningknow} 的实证发现一致）。此阶段步间表示漂移明显收敛，注意力熵趋于平稳。
+  \item \textbf{冗余反思循环阶段（Redundant Reflection）}：尽管核心结论已然成形，受长思维链强化学习训练偏置驱动，模型仍继续输出大量自我复核、低收益替代验证甚至原地打转的反思文本。在内部状态空间中，该阶段呈现\textbf{“低净语义推进 + 高历史缓存重合”}的双重特征：一方面，步间表示漂移维持低位或呈周期性小幅震荡；另一方面，新生成思考块与历史缓存摘要的最大相似度 $S_{\max}$ 显著升高，键值范数亦趋于平缓。
+\end{enumerate}
+
+现有静态预算强制方法（如 s1~\cite{muennighoff2025s1}）对所有请求施加固定思考词元上限，无法区分处于“有效探索阶段”的难题与已进入“冗余反思阶段”的简单题；输出侧早停方法（如 DEER~\cite{yang2025deer}）依赖表层转折关键词触发并需要额外执行试探性答案解码，不仅对提示风格敏感，还引入了不可忽略的分支推理开销；而仅依赖单一冗余统计指标的方法又难以区分“正确答案已收敛”与“错误思路陷入死胡同”。由此直接引出本节的双门控设计。
+
+\subsection{收敛冗余度—正确性置信度双门控自适应早停机制}
+\label{sec:internal:thinking:mechanism}
+
+面向采用显式思考区间（例如由 \texttt{<think>} 与 \texttt{</think>} 包裹思考段）的长思维链推理模型，本节在思考序列的离散检查点 $\{s_1, s_2, \dots\}$ 上构建由通道一与通道二协同驱动的双门控在线早停机制：
+
+\subsubsection{1. 思考检查点划分与候选切分粒度}
+
+为避免逐词元判定造成的噪声放大与控制开销，在线监控器仅在离散思考检查点边界触发一次轻量状态聚合。考虑到不同长思考模型的输出节奏与格式习惯存在差异，本章将三类典型检查点切分粒度纳入统一实现接口以待实验择优：（1）\textbf{固定词元步长间隔}（如每 $64$ 或 $128$ 个思考词元设一检查点），切分节奏均匀、便于与分页 KV 物理块对齐；（2）\textbf{自然段落/双换行边界}，更贴合逻辑推理步骤的自然语义边界；（3）\textbf{反思转折锚点辅助定位}，在段落边界基础上将典型自我反思起始位置纳入候选检查点，兼顾语义对齐与响应及时性。
+
+在第 $s$ 个检查点，通道一首先从原生状态流中汇总块级统计特征向量：
+\begin{equation}
+  \mathbf{z}_s^{\text{think}} = \left[ \Delta_{\text{step}}(s),\; S_{\max}(s),\; \bar{H}(s),\; \tilde{\nu}_{K}(s),\; \tilde{\nu}_{V}(s) \right]^{\top},
+  \label{eq:think-feature}
+\end{equation}
+经通道一极简判别器映射得到当前检查点的\textbf{收敛冗余得分} $r_s = g_{\text{red}}(\mathbf{z}_s^{\text{think}}) \in [0, 1]$，分值越高表明当前思考轨迹越倾向于已收敛或陷入低收益重复反思。
+
+\subsubsection{2. 双门控协同决策与连续窗口护栏}
+
+为同时兼顾“低常态监控开销”与“避免在错误轨迹上盲目早停”，系统采用两级按需联动的双门控决策逻辑：
+
+\begin{itemize}
+  \item \textbf{门控一（统计通道——收敛冗余门控 $G_{\text{red}}$）}：在每个检查点以极低开销评估是否同时满足最小保护思考长度 $L_{\min}$ 与连续 $w$ 个检查点高冗余条件：
+    \begin{equation}
+      G_{\text{red}}(s) = \mathbb{I}\!\left[ t_s \ge L_{\min} \right] \;\land\; \mathbb{I}\!\left[ \forall k \in \{0, \dots, w-1\},\; r_{s-k} \ge \tau_{\text{red}} \right].
+      \label{eq:gate-red}
+    \end{equation}
+    当 $G_{\text{red}}(s) = 0$ 时，判定模型仍处于有效探索阶段，直接放行继续思考，\textbf{不触发通道二}，保持零额外探针计算开销。
+  \item \textbf{门控二（主动探针通道——正确性置信度门控 $G_{\text{conf}}$）}：仅当 $G_{\text{red}}(s) = 1$ 时，按需调用通道二（旁路隔离主动 KV 探针，执行一次只读分支单步前向查询）获得当前推理前缀经独立校准集标定后的正确性置信度 $p_s^{\text{cal}} \in [0, 1]$，并判定：
+    \begin{equation}
+      G_{\text{conf}}(s) = \mathbb{I}\!\left[ p_s^{\text{cal}} \ge \tau_{\text{conf}} \right].
+      \label{eq:gate-conf}
+    \end{equation}
+\end{itemize}
+
+由式~\eqref{eq:gate-red} 与式~\eqref{eq:gate-conf} 构成如表~\ref{tab:dual-gate}~所示的清晰双门控决策分支：
+\begin{enumerate}
+  \item \textbf{安全早停（$G_{\text{red}} = 1 \land G_{\text{conf}} = 1$）}：推理已进入稳定收敛/冗余反思阶段且当前前缀具备高正确性置信度，推理引擎立即在解码采样层向当前请求注入思考结束标记（如 \texttt{</think>}）并无缝切入最终答案输出阶段；此前构建的完整历史 KV Cache 被直接复用，无需任何前缀重算或状态回滚，且各并发请求独立触发、完全兼容 vLLM 连续批处理。
+  \item \textbf{死胡同拦截与风险放行（$G_{\text{red}} = 1 \land G_{\text{conf}} = 0$）}：内部统计显示思考已停滞或原地打转，但主动探针判别当前路径正确性风险较高，对应“错误轨迹陷入自信循环或推导死胡同”。此时系统\textbf{拦截盲目早停}，避免草率输出错误结论，转而允许在剩余安全思考预算内继续探索或输出风险标记（在启用外部预算感知验证/重采样的部署形态下，亦可据此触发路径切换或重生成）。
+  \item \textbf{常规探索放行（$G_{\text{red}} = 0$）}：直接维持正常解码，不触发通道二。
+\end{enumerate}
+
+双门控阈值 $(\tau_{\text{red}}, \tau_{\text{conf}})$ 均须在独立校准集上依据预设的精度容忍上界 $\epsilon_{\text{acc}}$ 联合标定，在满足 $\text{Acc}(\tau_{\text{red}}, \tau_{\text{conf}}) \ge \text{Acc}_{\text{full}} - \epsilon_{\text{acc}}$ 约束下最小化平均思考词元数 $\mathbb{E}[N_{\text{think}}]$ 与探针触发总开销。
+
+\begin{table}[htbp]
+  \centering
+  \caption{长思考过程“收敛冗余度—正确性置信度”双门控决策表}
+  \label{tab:dual-gate}
+  \small
+  \begin{tabular}{@{}cccl@{}}
+    \toprule
+    门控一 $G_{\text{red}}$（统计通道） & 门控二 $G_{\text{conf}}$（探针通道） & 推断推理状态 & 执行动作 \\
+    \midrule
+    $0$（未收敛/探索中） & 未触发（零开销旁路） & 有效探索推进 & 保持正常思考解码 \\
+    $1$（高冗余/已收敛） & $1$（高正确性置信度） & 正确答案收敛/过度思考 & 注入 \texttt{</think>}，复用 KV 立即输出答案 \\
+    $1$（高冗余/已收敛） & $0$（低正确性置信度） & 错误轨迹循环/推导停滞 & 拦截误早停，在剩余预算内续探或标记高风险 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+算法~\ref{alg:dual-gate-thinking}~给出了多通道双门控长思考自适应早停的完整在线控制流程，清晰体现了“通道一常态低开销初筛、通道二只读隔离按需复核、无回滚注入 \texttt{</think>} 切入答案段”的执行闭环。
+
+\begin{algorithm}[htbp]
+  \caption{基于多通道内部状态感知的双门控长思考自适应早停算法}
+  \label{alg:dual-gate-thinking}
+  \begin{algorithmic}[1]
+    \Require 输入提示词 $X$、冻结长思考基础模型 $\mathcal{M}$、分页主缓存 $\mathcal{C}$、通道一判别器 $g_{\text{red}}$、通道二旁路隔离主动 KV 探针 $\mathcal{P}_{\text{kv}}$ 及校准映射 $\psi_{\text{cal}}$、检查点切分策略 $\Pi_{\text{chk}}$、最小保护长度 $L_{\min}$、连续窗口长度 $w$、最大思考预算 $L_{\max}$、双门控阈值 $(\tau_{\text{red}}, \tau_{\text{conf}})$
+    \Ensure 完整生成输出序列 $Y$（含思考段与最终答案段）
+    \State 执行预填充写入初始缓存 $\mathcal{C}$；初始化思考状态 $\text{in\_think} \gets \text{True}$、连续命中计数 $n_{\text{hit}} \gets 0$、检查点序号 $s \gets 0$
+    \While{未生成序列结束标记 \texttt{<eos>} \textbf{and} 未达总长度上限}
+      \State 判定当前解码步 $t$ 是否触发思考检查点边界 $\text{is\_chk} \gets \text{in\_think} \land \Pi_{\text{chk}}(t, Y)$
+      \State 调用算法~\ref{alg:vllm-path-opt} 生成下一词元 $y_t$ 并更新主缓存 $\mathcal{C}$ \Comment{$\text{is\_chk}=\text{True}$ 时屏蔽层跳过}
+      \State 将 $y_t$ 追加至 $Y$；若 $y_t = \texttt{</think>}$ 则置 $\text{in\_think} \gets \text{False}$
+      \If{\textbf{not} $\text{in\_think}$}
+        \State \textbf{continue} \Comment{已离开思考段，保护结构化答案输出不受干预}
+      \EndIf
+      \If{思考长度达到硬上限 $L_{\max}$}
+        \State 强制注入 \texttt{</think>}，置 $\text{in\_think} \gets \text{False}$ 并继续生成最终答案
+      \ElsIf{$\text{is\_chk}$}
+        \State $s \gets s + 1$；通道一按式~\eqref{eq:think-feature} 聚合块级特征 $\mathbf{z}_s^{\text{think}}$ 并计算冗余得分 $r_s \gets g_{\text{red}}(\mathbf{z}_s^{\text{think}})$
+        \State 更新历史思考块摘要缓存（用于后续 $S_{\max}$ 与 $\Delta_{\text{step}}$ 计算）
+        \If{$r_s \ge \tau_{\text{red}}$}
+          \State $n_{\text{hit}} \gets n_{\text{hit}} + 1$
+        \Else
+          \State $n_{\text{hit}} \gets 0$
+        \EndIf
+        \If{$t \ge L_{\min}$ \textbf{and} $n_{\text{hit}} \ge w$} \Comment{门控一 $G_{\text{red}}(s)=1$ 触发}
+          \State 为主缓存 $\mathcal{C}$ 建立只读隔离视图 $\mathcal{C}_{\text{ro}}$，开启门控 LoRA 上下文 $\mathbb{I}[\text{probe\_ctx}] \gets 1$
+          \State 通道二执行单步主动 KV 查询得原始分数 $u_s \gets \mathcal{P}_{\text{kv}}(\mathcal{C}_{\text{ro}})$，随即恢复门控并释放私有分支
+          \State 计算校准后正确性置信度 $p_s^{\text{cal}} \gets \psi_{\text{cal}}(u_s)$
+          \If{$p_s^{\text{cal}} \ge \tau_{\text{conf}}$} \Comment{门控二 $G_{\text{conf}}(s)=1$：安全早停}
+            \State 向输出流注入 \texttt{</think>}，保留完整主缓存 $\mathcal{C}$ 并置 $\text{in\_think} \gets \text{False}$
+          \Else \Comment{门控二拦截：识别错误循环或推导停滞}
+            \State 拦截盲目早停，重置 $n_{\text{hit}} \gets 0$ 并记录高风险轨迹标志，在剩余预算内继续探索
+          \EndIf
+        \EndIf
+      \EndIf
+    \EndWhile
+    \State \Return $Y$
+  \end{algorithmic}
+\end{algorithm}
+
+% TODO [实验回填]: 待在多族长思考推理模型（如 Qwen3/Qwen4 与 DeepSeek-R1 系列）上完成三种检查点
+%                  切分粒度（固定步长/段落边界/反思锚点）对比实验后，补充具体模型清单与最优切分结论索引（第 5 章）。
+
+\subsection{与网络深度及投机路径级优化的分工与协同}
+\label{sec:internal:thinking:synergy}
+
+第~\ref{sec:internal:depth}~节的深度/路径/投机级优化与本节的长思考双门控早停在作用维度上相互正交、在延迟收益上形成乘性互补。单条请求的端到端推理延迟可近似表示为：
+\begin{equation}
+  T_{\text{total}} \approx T_{\text{prefill}} + \left(N_{\text{think}} + N_{\text{ans}}\right) \cdot \overline{\text{TPOT}},
+  \label{eq:synergy-latency}
+\end{equation}
+其中 $T_{\text{prefill}}$ 为预填充延迟，$\overline{\text{TPOT}}$ 为解码阶段单输出词元的平均耗时。两个层面的分工与协同关系体现在三方面：
+\begin{enumerate}
+  \item \textbf{优化维度乘性互补}：第~\ref{sec:internal:depth}~节（无论在无投机路径下实施层跳过/分页动态稀疏，还是在投机路径下动态调节草稿步长 $K^*$）均旨在压低单位输出词元的平均耗时 $\overline{\text{TPOT}}$；本节则聚焦于整条思维链的长度控制，直接削减无效思考词元数 $N_{\text{think}}$。由式~\eqref{eq:synergy-latency} 可见，二者联合作用可形成端到端延迟的乘性缩减。
+  \item \textbf{共享多通道状态底座}：两个层面共用第~\ref{sec:internal:signals}~节构建的只读内部状态采集接口，避免在 vLLM 引擎内重复挂载多套异构钩子，摊薄底层状态读取开销。
+  \item \textbf{联合部署时的安全协同约束}：当无投机路径的纵向层跳过与横向长思考监控联合启用时，需防止浅层早退引入的表示近似误差向思考收敛信号及主动探针分支传播。为此，系统约定在每一个思考检查点步 $s$ 强制执行完整网络深度前向传播（屏蔽该步的层跳过动作），以确保用于计算 $\Delta_{\text{step}}(s)$、$S_{\max}(s)$ 以及触发通道二探针查询的缓存与摘要表征严格无偏；而在投机解码路径下，由于动态草稿控制保持目标模型并行验证严格无损，其产生的目标 KV Cache 可直接供双门控思考早停复用，天然无偏。
+\end{enumerate}
+
+\subsection{失败模式与适用边界分析}
+\label{sec:internal:thinking:failure}
+
+依据本文对负结果与适用边界的审慎评估要求，基于多通道内部状态的长思考自适应早停并非在所有场景下都无损有效，其典型失败模式与边界约束主要集中在以下四类情形：
+
+\begin{enumerate}
+  \item \textbf{高难度多阶段推理题的误截断}：在奥赛级数学证明或复杂多跳规划任务中，模型在完成阶段性子目标并准备切换思路前，可能出现短暂的整理与回溯。若连续确认窗口 $w$ 过小或最小保护长度 $L_{\min}$ 设置过于激进，局部平台期的低漂移状态可能被门控一误判为全局收敛；此时即便引入门控二复核，若探针在未见难题分布上存在过度自信校准偏差，仍可能发生关键推导被提前截断的精度损失。
+  \item \textbf{强格式化输出与模板化代码生成}：结构化 JSON、表格填充或含大量样板结构的代码生成天然表现出低注意力熵、低表示漂移与高历史缓存相似度。若未将思考段与最终结构化输出段严格隔离，极易触发高频误判；因此早停控制器必须严格限定仅在显式思考段内部激活。
+  \item \textbf{超长上下文与多轮对话偏移}：在包含数万词元检索文档或多轮交互历史的场景中，注意力权重被庞大前置上下文摊薄，未针对历史提示词长度解耦的注意力统计量与全局缓存相似度基线会发生分布偏移，需将相似度比对范围严格限定在当前轮次的思考区间内，避免与前置文档产生虚假高相似匹配。
+  \item \textbf{主动探针的跨模型迁移边界与非显式思考模型局限}：通道二的主动 KV 探针需要针对具体基础模型训练轻量门控 LoRA 与回归头，在面对全新架构或分布剧烈漂移的领域任务时可能出现置信度校准失灵（退化为需依赖通道一兜底）；同时，对于不具备显式 \texttt{<think>...</think>} 分隔符的通用模型，退出触发动作无法直接通过注入结束标记完成无痛切换，需改由提示引导或退化为步级预算控制。
+\end{enumerate}
+
+%-----------------------------------------------------------------------------
 \section{本章小结}
 \label{sec:internal:summary}
 
-% TODO 收束单请求运行时内部执行优化方向的核心结论与局限，引出推理引擎代码与策略
-%      自动化演进的系统级需求，自然过渡到第 \ref{chap:coevol} 章
+本章围绕大语言模型推理执行过程中静态均一计算带来的冗余瓶颈，提出了基于多通道内部状态感知的推理过程动态优化方法。在严格遵循主权重无损、主缓存只读隔离与低额外开销等系统约束的前提下，本章首先厘清了单请求内部状态感知与成熟跨请求前缀缓存复用的技术边界，构建了面向 vLLM 推理引擎的闭环优化架构；其次，保留并形式化定义了注意力熵、键值向量范数、层间/步间表示漂移、历史缓存最大相似度及可选投机过程信号五类低侵入底层特征，并将其与旁路隔离的主动 KV 探针整合为解耦的多通道内部状态感知架构，配套制定了强基线对照与同前缀归因评估协议；进一步地，在单步/多步执行路径粒度上分别设计了无投机路径下的双候选裁剪机制（层跳过与分页动态稀疏）以及启用投机解码路径下的无损动态草稿步长控制扩展；在长思考序列粒度上提出了由两通道协同驱动的“收敛冗余度—正确性置信度”双门控自适应早停机制，阐明了多粒度优化在端到端延迟上的乘性协同与安全约束，并客观剖析了决策开销阈值与典型失败边界。关于本章各模块的原型实现细节、多通道组件消融及跨模型量化评测，将在第~\ref{chap:evaluation}~章集中展开。
+
+需要指出的是，本章所提出的运行时动态优化方法主要聚焦于\textbf{单请求推理执行路径内部}的算法与机制设计。当试图将此类细粒度优化以及更广泛的算子融合、显存布局与批调度策略持续落地到真实推理引擎中时，往往受限于推理系统底层高度耦合的工程实现与高昂的人工调优成本——每当模型架构、硬件平台或业务负载发生变化，工程师均需重新开展性能剖析、源码改造与基准回归，迭代周期冗长。为此，下一章（第~\ref{chap:coevol}~章）将视角从单请求运行时执行延伸至推理系统自身的持续演进层面，研究面向推理系统的“优化智能体—推理系统—评估器”多角色协同进化优化框架。

@@ -289,7 +289,7 @@
 
 上述多通道各独立组件及其组合在目标推理模型上的信号可分性、同前缀配对排序与开销消融结果，将在第~\ref{chap:evaluation}~章集中汇报与分析。
 
-第~\ref{sec:eval:internal:signals}~节与第~\ref{sec:eval:ablation:internal}~节的多通道消融结果（表~\ref{tab:eval-ch1-ablation}–\ref{tab:eval-ch2-ckptcorr}）验证了上述解耦架构的有效性：（1）通道一内部，轻量线性探针（Linear Logistic）在全部 18 组基准上稳定优于或持平 3 种子单隐层 MLP 与免训练固定规则，符合“最简线性优先”原则；（2）通道二在 \texttt{Qwen3.5-9B} 仅有的 8 个全注意力锚点层挂载门控 Q/K/V LoRA（$r=8$，共 $1{,}986{,}817$ 个可训练参数），训后在非零适配器权重持续挂载下关闭验证门控仍保持主前向逐词元误差严格为 $0.0$，单检查点按需查询中位延迟仅 $22.34\,\text{ms}$；（3）在同等约 $1.98\,\text{M}$ 参数量约束下，通道二在轨迹正确性预测上显著优于末层隐藏状态直接读出头（GSM8K $+7.86\,\text{pp}$，MATH-500 $+4.82\,\text{pp}$），进一步将其监督目标对齐至检查点级早停正确性（$y_{\text{ckpt-corr}}$）后，3 种子集成 AUROC 在 GSM8K、MATH-500 与零样本高难竞赛集 AIME 上分别达到 $0.9415$、$0.8788$ 与 $0.9862$（题内 AUROC 均达 $0.957\text{--}0.976$，AIME 校准 Brier 降至 $0.0612$）。
+第~\ref{sec:eval:internal:signals}~节与第~\ref{sec:eval:ablation:internal}~节的多通道消融结果（表~\ref{tab:eval-ch1-ablation}–\ref{tab:eval-ch2-ckptcorr}）验证了上述解耦架构的有效性：（1）通道一内部，轻量线性探针（Linear Logistic）在全部 18 组基准上稳定优于或持平 3 种子单隐层 MLP 与免训练固定规则，符合“最简线性优先”原则；（2）通道二在 \texttt{Qwen3.5-9B} 仅有的 8 个全注意力锚点层挂载门控 Q/K/V LoRA（$r=8$，共 $1{,}986{,}817$ 个可训练参数），训后在非零适配器权重持续挂载下关闭验证门控仍保持主前向逐词元误差严格为 $0.0$，单模型单检查点按需查询中位延迟为 $22.34\,\text{ms}$（3 种子集成顺序评估为 $67.02\,\text{ms}$）；（3）在同等约 $1.98\,\text{M}$ 参数量与\textbf{同一检查点级正确性监督目标（$y_{\text{ckpt-corr}}$）}约束下，单模型通道二在 GSM8K、MATH-500 与零样本高难竞赛集 AIME 上分别达到 $0.9310 \pm 0.0081$、$0.8683 \pm 0.0098$ 与 $0.9809 \pm 0.0025$ AUROC（3 种子集成 $0.9415 / 0.8788 / 0.9862$，题内 AUROC $0.957\text{--}0.976$，AIME 校准 Brier $0.0612$），以完全不重叠的根级 95\% 置信区间全面超越同目标、同参数量的末层隐藏状态 MLP 读出头（$0.8181 / 0.7357 / 0.7876$，3 种子集成 $0.8425 / 0.7457 / 0.8038$）、纯长度/位置基线与输出侧词元熵基线。
 
 %-----------------------------------------------------------------------------
 \section{网络深度与计算路径级动态优化}
@@ -454,11 +454,12 @@
       \label{eq:gate-red}
     \end{equation}
     当 $G_{\text{red}}(s) = 0$ 时，判定模型仍处于有效探索阶段，直接放行继续思考，\textbf{不触发通道二}，保持零额外探针计算开销。
-  \item \textbf{门控二（主动探针通道——正确性置信度门控 $G_{\text{conf}}$）}：仅当 $G_{\text{red}}(s) = 1$ 时，按需调用通道二（旁路隔离主动 KV 探针，执行一次只读分支单步前向查询）获得当前推理前缀经独立校准集标定后的正确性置信度 $p_s^{\text{cal}} \in [0, 1]$，并判定：
+  \item \textbf{门控二（主动探针通道——正确性置信度门控 $G_{\text{conf}}$，严格失效关闭）}：仅当 $G_{\text{red}}(s) = 1$ 时，按需调用通道二（旁路隔离主动 KV 探针，执行一次只读分支单步前向查询）获得当前推理前缀经独立校准集标定后的正确性置信度 $p_s^{\text{cal}} \in [0, 1]$，并判定：
     \begin{equation}
-      G_{\text{conf}}(s) = \mathbb{I}\!\left[ p_s^{\text{cal}} \ge \tau_{\text{conf}} \right].
+      G_{\text{conf}}(s) = \mathbb{I}\!\left[ p_s^{\text{cal}} \text{ 有限有效} \;\land\; p_s^{\text{cal}} \ge \tau_{\text{conf}} \right].
       \label{eq:gate-conf}
     \end{equation}
+    控制器严格遵循\textbf{失效关闭（Fail-Closed）}语义：若通道二探针发生缺失、超时、异常或输出非有限值（\texttt{NaN}/\texttt{Inf}），一律置 $G_{\text{conf}}(s) = 0$ 拒绝早停并安全回退至继续思考，绝不绕过正确性门控。
 \end{itemize}
 
 由式~\eqref{eq:gate-red} 与式~\eqref{eq:gate-conf} 构成如表~\ref{tab:dual-gate}~所示的清晰双门控决策分支：
@@ -516,10 +517,10 @@
           \State 为主缓存 $\mathcal{C}$ 建立只读隔离视图 $\mathcal{C}_{\text{ro}}$，开启门控 LoRA 上下文 $\mathbb{I}[\text{probe\_ctx}] \gets 1$
           \State 通道二执行单步主动 KV 查询得原始分数 $u_s \gets \mathcal{P}_{\text{kv}}(\mathcal{C}_{\text{ro}})$，随即恢复门控并释放私有分支
           \State 计算校准后正确性置信度 $p_s^{\text{cal}} \gets \psi_{\text{cal}}(u_s)$
-          \If{$p_s^{\text{cal}} \ge \tau_{\text{conf}}$} \Comment{门控二 $G_{\text{conf}}(s)=1$：安全早停}
+          \If{$p_s^{\text{cal}}$ 有限有效 \textbf{and} $p_s^{\text{cal}} \ge \tau_{\text{conf}}$} \Comment{门控二 $G_{\text{conf}}(s)=1$：安全早停}
             \State 向输出流注入 \texttt{</think>}，保留完整主缓存 $\mathcal{C}$ 并置 $\text{in\_think} \gets \text{False}$
-          \Else \Comment{门控二拦截：识别错误循环或推导停滞}
-            \State 拦截盲目早停，重置 $n_{\text{hit}} \gets 0$ 并记录高风险轨迹标志，在剩余预算内继续探索
+          \Else \Comment{门控二拦截或探针异常失效关闭（Fail-Closed）}
+            \State 拦截盲目早停（异常时记录 \texttt{fail\_closed}），重置 $n_{\text{hit}} \gets 0$ 并在剩余预算内继续探索
           \EndIf
         \EndIf
       \EndIf
@@ -528,7 +529,7 @@
   \end{algorithmic}
 \end{algorithm}
 
-第~\ref{sec:eval:internal:thinking}~节与第~\ref{sec:eval:ablation:internal}~节在 \texttt{Qwen3.5-9B} 与 \texttt{gemma-4-E4B-it} 上对全部 100\% 测试轨迹及 4 类触发粒度开展了完整实证（表~\ref{tab:eval-exp3-main}–\ref{tab:eval-exp3-granularity}）：（1）在线早停场景下，通道一去除位置特征、仅用纯内部三信号在轨迹后缀稳定标签上拟合，在跨难度泛化上显著优于叠加位置特征的变体；（2）配合按需触发的检查点级通道二探针，采用单一全局阈值跨 GSM8K、MATH-500 与 AIME 评测时，无损档在三项基准上准确率均反超 8K 满预算上界（$+1.4\text{--}+2.5\,\text{pp}$）且分别削减 $70.2\%$、$40.3\%$ 与 $13.3\%$ 思考词元，平均每题仅触发通道二 $1.20\text{--}1.69$ 次（耗时 $26.8\text{--}37.8\,\text{ms}$，较定期全检压减 $56\%\text{--}90\%$ 探针开销）；高效档在 GSM8K/MATH-500 上最高压减 $82.1\% / 61.1\%$ 思考词元，且在 AIME 上门控二错误拦截精准率达 $94.35\%$；（3）检查点切分粒度消融表明，\textbf{自然段落边界（\texttt{paragraph\_boundary}）}兼顾高节省率与低调用开销（AIME 探针调用较 128 步长降 $56\%$），\textbf{256 词元固定步长（\texttt{fixed\_stride\_256}）}则具备最高精度保真且天然对齐分页 KV 物理块，二者确立为本章推荐部署粒度。此外，HumanEval 164 题实测证实显式思考段隔离护栏在双模型上实现 $0.0\%$ 代码块误触发，vLLM 0.19 在 MATH-500 上实测取得 $2.193\times$ 真实端到端墙钟加速。
+第~\ref{sec:eval:internal:thinking}~节与第~\ref{sec:eval:ablation:internal}~节在 \texttt{Qwen3.5-9B} 与 \texttt{gemma-4-E4B-it} 上对全部 100\% 测试轨迹、300 题零重叠独立确认性留出集及严格因果的 4 类触发粒度开展了完整实证（表~\ref{tab:eval-exp3-main}–\ref{tab:eval-exp3-granularity}）：（1）在线早停场景下，通道一去除位置特征、仅用纯内部三信号在轨迹后缀稳定标签上拟合，在跨难度泛化上显著优于叠加位置特征的变体；（2）配合按需触发的检查点级通道二探针，采用单一全局阈值跨 GSM8K、MATH-500 与 AIME 评测时，双门控保守档（单模型 3 种子均值 $96.0\% / 87.6\% / 48.1\%$，3 种子集成 $96.0\% / 87.4\% / 48.3\%$）在三项基准上观测准确率均不低于 8K 满预算参考基线且全部通过 $1.0\,\text{pp}$ 根级非劣效检验（总词元分别节省 $72.1\%$、$43.1\%$ 与 $13.8\%$），并在未触碰的 300 题 GSM8K 确认性留出集上一次性复现 $94.4\% / 94.7\%$（总词元省 $73.9\%\text{--}74.7\%$）；单模型每题仅触发通道二 $1.18\text{--}1.61$ 次（耗时 $26.3\text{--}36.0\,\text{ms}$，较 \texttt{Ch2-Only} 压减 $56\%\text{--}90\%$ 探针开销）；（3）严格基于前缀词元序列的因果触发粒度消融表明，\textbf{自然段落边界（\texttt{paragraph\_boundary}）}与 \textbf{256 词元固定步长（\texttt{fixed\_stride\_256}）}分别在低调用开销与精度保真间取得最优平衡。此外，HumanEval 164 题真实早停实测证实，在思考段内实际提前终止 $70.7\%\text{--}95.1\%$ 的任务可节省 $38.7\%\text{--}48.4\%$ 总词元，同时保持代码块零误触发与 $93.9\%\text{--}97.0\%$ 真实单测 \texttt{pass@1}；真实在线 KV 复用闭环实测与 vLLM 0.19 兼容性核查（\texttt{Qwen3.5-9B} 原生 MTP 达成 $1.95\times$ 加速）进一步支撑了后续跨章联合部署路径。
 
 \subsection{与网络深度及投机路径级优化的分工与协同}
 \label{sec:internal:thinking:synergy}

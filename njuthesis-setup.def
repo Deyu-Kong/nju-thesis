@@ -39,7 +39,9 @@
     %
     % 以下均为研究生项
     %
-    degree = {工程硕士},
+    % TODO: 请核对实际学位名称——main.tex 当前为 degree=academic（学术型通常为工学硕士），
+    %       若为专业型硕士请同步将 main.tex 改为 degree=professional 并核对专业名称。
+    degree = {工学硕士},
     degree* = {Master of Engineering},
     % 覆盖默认学位名称
     %
@@ -47,14 +49,14 @@
     field* = {Computer Science and Technology},
     % 研究领域
     %
-    clc = {O643.12},
-    % 中图分类号
+    clc = {TP311},
+    % 中图分类号（计算机软件与系统软件；已替换原模板物理化学默认值 O643.12）
     %
     secret-level = {公开},
     % 密级
     %
-    udc = {544.4},
-    % 国际图书分类号
+    udc = {004.4},
+    % 国际图书分类号（计算机软件；已替换原模板默认值 544.4）
     %
     submit-date = {2027-05-20},
     % 提交日期；不填则为编译当天

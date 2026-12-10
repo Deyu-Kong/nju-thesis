@@ -74,7 +74,7 @@
 
   其次，针对推理系统手工演进成本高、单向自动搜索易受粗糙基准与过拟合制约的问题，本文提出了面向推理系统的多角色协同进化优化框架。该框架将优化智能体（Agent）、大语言模型推理系统（Inference System）与开发评估器（Evaluator）纳入统一演进闭环：一方面，通过固定评估契约与独立隐藏审计保障性能可比性与输出正确性，防止奖励黑客与测试集过拟合；另一方面，支持开发评估器围绕瓶颈构建窄评估与细粒度剖析工具，驱动智能体在并行评估与成本约束下自主生成、验证并晋升推理系统代码与策略补丁，实现三者的受控协同演进。
 
-  最后，本文基于轻量化推理引擎构建了原型系统，并在真实与基准推理负载下对所提方法进行了多维度实验评估与消融分析，验证了内部状态感知决策与多角色协同进化框架在提升推理系统服务效率与自动化演进能力方面的有效性，并系统剖析了相关方法的适用边界与潜在失败模式。
+  最后，本文统一基于工业级通用大语言模型推理引擎 \texttt{vLLM} 构建了原型系统，并在真实与基准推理负载下对所提方法进行了多维度实验评估与消融分析，验证了内部状态感知决策与多角色协同进化框架在提升推理系统服务效率与自动化演进能力方面的有效性，并系统剖析了相关方法的适用边界与潜在失败模式。
 \end{abstract}
 
 \begin{abstract*}
@@ -85,7 +85,7 @@
 
   Second, to overcome the engineering bottleneck of manual system tuning and the reliability pitfalls of unidirectional automated search, this thesis proposes a multi-role co-evolutionary optimization framework that jointly evolves an optimization agent, an LLM inference system, and its development evaluator. Under a fixed evaluation contract and an independent hidden audit that guarantee comparability, correctness, and resistance to reward hacking, the development evaluator co-evolves narrow evaluations and profiling tools to accelerate feedback, while the optimization agent autonomously proposes, verifies, and promotes system-level patches under parallel evaluation slots and cost budgets.
 
-  Finally, prototype systems are implemented on lightweight LLM inference engines and evaluated across representative workloads and ablation settings. Experimental results and failure-mode analyses validate the effectiveness and practical boundaries of both internal-state-aware runtime optimization and multi-role co-evolution for building adaptive LLM inference systems.
+  Finally, prototype systems are uniformly implemented on the production-grade \texttt{vLLM} inference engine and evaluated across representative workloads and ablation settings. Experimental results and failure-mode analyses validate the effectiveness and practical boundaries of both internal-state-aware runtime optimization and multi-role co-evolution for building adaptive LLM inference systems.
 \end{abstract*}
 
 \tableofcontents

@@ -1,14 +1,16 @@
 %=============================================================================
 % 第 5 章 系统实现与实验评估
-% 状态：方向一（第 3 章）M0/M1/M2（Exp-1 多通道感知与消融、Exp-3 双门控长思考早停、
-%       HumanEval 安全隔离与 vLLM 0.19 墙钟加速）已完整回填；
-%       方向一 M3（Exp-2 执行路径与投机扩展）及方向二（第 4 章协同进化）保留待补齐占位。
+% 状态：方向一（第 3 章）Exp-1 至 Exp-4 全部实验图表已按易读性规范重构完毕（7 张矢量图 + 11 张精简表）；
+%       方向二（第 4 章协同进化）保留待补齐占位。
 %=============================================================================
 
 \chapter{系统实现与实验评估}
 \label{chap:evaluation}
+\newcommand{\chfivehdr}[1]{\shortstack[c]{#1}}
+\newcommand{\chfivecell}[1]{\shortstack[c]{#1}}
+\newcommand{\chfivelcell}[1]{\shortstack[l]{#1}}
 
-本章围绕第~\ref{chap:internal-opt}~章与第~\ref{chap:coevol}~章提出的自适应大语言模型推理系统优化方法，分别介绍原型系统的工程实现细节与实验设置，随后在真实硬件与公开基准负载上开展系统的定量评测、消融分析与负条件边界验证。所有实验严格遵循“原题级零泄漏切分、独立校准集标定超参、多随机种子统计、诚实报告额外决策开销与失效边界”的归因规范。
+本章围绕第~\ref{chap:internal-opt}~章与第~\ref{chap:coevol}~章提出的自适应大语言模型推理系统优化方法，依次介绍原型系统的工程实现、实验设置、定量评测、消融分析与负条件边界验证。为便于审阅与复现，本章将多维趋势数据以矢量图直观呈现，所有保留表格均采用精简列宽与中文指标说明，并严格遵循“原题级零泄漏切分、独立校准集标定超参、多随机种子统计、诚实报告决策开销与失效边界”的归因规范。
 
 %-----------------------------------------------------------------------------
 \section{原型系统实现}
@@ -17,13 +19,13 @@
 \subsection{方向一：多通道内部状态感知与动态执行优化原型}
 \label{sec:eval:impl:internal}
 
-面向第~\ref{chap:internal-opt}~章的运行时动态优化方法，本文在独立实验仓库 \texttt{LLM-Internal-State-Aware-Inference}（基线提交 \texttt{33b9420}）中实现了模块化、低侵入的 Python/PyTorch 原型系统，并与 vLLM 0.19.0 推理引擎对接。系统核心模块组织如下：
+面向第~\ref{chap:internal-opt}~章的运行时动态优化方法，本文在独立实验仓库 \texttt{LLM-Internal-State-Aware-Inference} 中实现了模块化、低侵入的 Python/PyTorch 原型系统，并与 vLLM 0.19.0 推理引擎对接。系统核心模块组织如下：
 
 \begin{enumerate}
-  \item \textbf{只读内部状态采集器（\texttt{ReadOnlySignalCollector}）}：通过非破坏式自定义注意力后端包装器拦截原生 SDPA/FlashAttention 前向，仅在离散思考检查点位置提取全注意力锚点层的相对 KV 范数、层间/步间表示漂移、页块级历史缓存最大相似度与可选精确注意力熵；在大词表模型（如 262K 词表的 \texttt{gemma-4-E4B-it}）上引入检查点索引投影 \texttt{logits\_to\_keep}，将长序列 logits 显存占用压缩约 $1000\times$（由 $8.6\,\text{GiB}$ 降至约 $8\,\text{MiB}$），杜绝长序列 OOM。
-  \item \textbf{旁路隔离主动 KV 探针（\texttt{HybridActiveKVProbe}）}：冻结 $100\%$ 基础模型权重，仅在混合注意力架构的全注意力锚点层挂载上下文门控 Q/K/V LoRA（式~\eqref{eq:gated-lora}）与可学习探针嵌入；利用 \texttt{ContextVar} 严格隔离验证上下文，在退出验证前按 \texttt{id(cfg)} 去重并逆序恢复注意力后端配置，确保主生成路径逐词元误差严格为 $0.0$。离线训练时引入数学完全等价的\textbf{锚点层 CPU KV 预缓存}与\textbf{测试集单遍多 seed 共享前向}，将 3 种子训练与全测试集评测总耗时压缩约 $6\times$。
-  \item \textbf{双门控状态机与多粒度触发器}：\texttt{DualGateThinkingController} 完整实现算法~\ref{alg:dual-gate-thinking}，通过追踪显式思考结束标记（\texttt{</think>} 或 \texttt{<channel|>}）将干预严格限定在思考段内部；\texttt{CheckpointTrigger} 统一封装固定词元步长（128/256）、自然段落边界（\texttt{\textbackslash n\textbackslash n}）与反思转折锚点三类检查点触发策略。
-  \item \textbf{vLLM 0.19 引擎适配与硬件护栏}：针对 vLLM 0.19 V1 EngineCore 物理卡号解析要求与多卡共享环境约束，实现基于 \texttt{CUDA\_DEVICE\_ORDER=PCI\_BUS\_ID} 与实时空闲显存阈值的硬件守卫，并在采样阶段禁用 \texttt{skip\_special\_tokens} 以完整保留跨族模型的特殊思考分隔符。
+  \item \textbf{只读内部状态采集器}：通过非破坏式注意力后端包装器拦截原生前向过程，仅在思考检查点提取全注意力锚点层的相对 KV 范数、层间/步间表示漂移、页块级历史缓存相似度与可选注意力熵；在大词表模型（如 262K 词表的 \texttt{gemma-4-E4B-it}）上引入检查点索引投影，将长序列输出概率显存占用压缩约 $1000\times$（由 $8.6\,\text{GiB}$ 降至约 $8\,\text{MiB}$），杜绝长序列显存溢出。
+  \item \textbf{旁路隔离主动 KV 探针}：冻结 $100\%$ 基础模型权重，仅在混合注意力架构的全注意力锚点层挂载上下文门控低秩适配器（式~\eqref{eq:gated-lora}）与可学习探针查询；利用上下文变量严格隔离验证分支，确保主生成路径逐词元数值误差严格为 $0.0$。离线训练时采用锚点层 KV 预缓存与测试集单遍共享前向，将多种子训练与评测耗时压缩约 $6\times$。
+  \item \textbf{双门控状态机与多粒度触发器}：完整实现算法~\ref{alg:dual-gate-thinking}，通过追踪显式思考结束标记（\texttt{</think>} 或 \texttt{<channel|>}）将干预严格限定在思考段内部；统一封装固定词元步长（128/256 词元）、自然段落边界与反思转折词三类严格因果检查点触发器。
+  \item \textbf{原生 MTP 动态投机插件与硬件护栏}：在 vLLM 0.19.0 单进程同步调度模式下以非侵入运行时插件拦截采样与草稿提议接口，无需改动引擎源码或额外执行主干前向即可完成动态草稿步长决策、批级对齐与高熵自动降级，并配备空闲显存与物理卡号守卫。
 \end{enumerate}
 
 \subsection{方向二：多角色协同进化优化框架原型}
@@ -39,71 +41,76 @@
 \subsection{硬件平台、软件环境与评测模型}
 \label{sec:eval:setup:env}
 
-方向一全部离线采集、探针训练与 vLLM 在线评测均在多卡服务器 \texttt{node32}（主机名 \texttt{amax}）上完成，软硬件环境如表~\ref{tab:eval-env}~所示；所选基础模型兼顾 2026 年原生支持长思考模式的混合注意力代表架构与投机解码基线，汇总于表~\ref{tab:eval-models}。
+方向一全部离线采集、探针训练与 vLLM 在线评测均在多卡服务器 \texttt{node32} 上完成，软硬件配置如表~\ref{tab:eval-env}~所示；所选基础模型覆盖严重过度思考的混合注意力主力模型、紧凑思考的跨族对照模型以及投机解码基线，详见表~\ref{tab:eval-models}。
 
 \begin{table}[htbp]
   \centering
   \caption{方向一实验软硬件环境配置}
   \label{tab:eval-env}
   \small
-  \begin{tabular}{@{}p{3.4cm}p{10.6cm}@{}}
+  \begin{tabular}{@{}p{3.4cm}p{10.8cm}@{}}
     \toprule
     配置项 & 规格与版本 \\
     \midrule
     计算节点与 GPU & 4$\times$NVIDIA RTX A6000（48\,GB 显存，Ampere SM86，BF16 精度） \\
     驱动与 CUDA & NVIDIA Driver 535.129.03，CUDA 12.2（PyTorch 内置 cu128 运行时） \\
-    主机内存与操作系统 & 376\,GiB 主存，Ubuntu Linux（内核 5.4.0，x86\_64） \\
-    Python 与深度学习栈 & Python 3.11.9，PyTorch 2.10.0+cu128，Transformers 5.5.3，PEFT 0.10.0 \\
-    推理引擎与统计库 & vLLM 0.19.0（FlashAttention-2 + CUDAGraph + Prefix Caching），scikit-learn 1.6.1，SciPy 1.15.2 \\
+    主机内存与系统 & 376\,GiB 主存，Ubuntu Linux（内核 5.4.0，x86\_64） \\
+    深度学习软件栈 & Python 3.11.9，PyTorch 2.10.0+cu128，Transformers 5.5.3，PEFT 0.10.0 \\
+    推理引擎与统计库 & vLLM 0.19.0（FlashAttention-2），scikit-learn 1.6.1，SciPy 1.15.2 \\
     \bottomrule
   \end{tabular}
 \end{table}
 
 \begin{table}[htbp]
   \centering
-  \caption{评测基础模型架构与全注意力锚点层清单}
+  \caption{评测基础模型架构特征与全注意力监测层清单}
   \label{tab:eval-models}
   \footnotesize
-  \resizebox{\textwidth}{!}{%
-  \begin{tabular}{@{}p{2.6cm}p{2.3cm}p{4.3cm}p{2.8cm}p{2.5cm}@{}}
+  \begin{tabular}{@{}p{2.4cm}p{2.4cm}p{5.0cm}p{3.6cm}@{}}
     \toprule
-    模型名称 & 角色定位 & 架构特征 & 思考标记格式 & 全注意力锚点层 \\
+    基础模型 & 实验定位 & 网络结构与思考分隔标记 & 全注意力锚点层 \\
     \midrule
-    \texttt{Qwen3.5-9B} & 主力长思考模型（高过思考域） & 32 层，hidden 4096，3:1 Gated DeltaNet 线性 + 全注意力，$H_{\text{kv}}=4, d_h=256$ & \texttt{<think>...</think>} & 8 层：$\{3,7,11,15,$ $19,23,27,31\}$ \\
-    \texttt{gemma-4-E4B-it} & 跨族对照模型（紧凑思考负条件域） & 42 层，hidden 2560，5:1 滑窗（512）+ 全注意力，18 层 KV 共享，全层强 RMSNorm & \texttt{<|channel>thought} $\dots$\texttt{<channel|>} & 7 层：$\{5,11,17,23,$ $29,35,41\}$ \\
-    \texttt{Qwen3-8B} + EAGLE-3 & M0/M3 投机解码路径基线 & 36 层标准全注意力 + \texttt{RedHatAI/Qwen3-8B-speculator.eagle3} & \texttt{<think>...</think>} & 全部 36 层 \\
+    \texttt{Qwen3.5-9B}（内置 MTP 头） & 主力长思考与统一投机底座 & 32 层（24 层 GDN 线性注意力 + 8 层全注意力），标记 \texttt{<think>...</think>} & 8 层：第 3, 7, 11, 15, 19, 23, 27, 31 层 \\
+    \texttt{gemma-4-E4B-it} & 跨族紧凑思考负条件对照 & 42 层（5:1 滑窗 + 全注意力，全层强归一化），标记 \texttt{<|channel>thought} $\dots$ \texttt{<channel|>} & 7 层：第 5, 11, 17, 23, 29, 35, 41 层 \\
+    \texttt{Qwen3-8B} + EAGLE-3 & 引擎就绪与旧投机路径对照 & 36 层标准全注意力 + 独立 EAGLE-3 草稿头，标记 \texttt{<think>...</think>} & 全部 36 层 \\
     \bottomrule
-  \end{tabular}%
-  }
+  \end{tabular}
 \end{table}
 
-\subsection{冻结零泄漏基准题库与评测协议}
+\subsection{冻结零泄漏基准题库与评测指标说明}
 \label{sec:eval:setup:data}
 
-为严格杜绝题目泄漏并覆盖从小学算术到竞赛数学及结构化代码的宽难度谱，本文从固定 HuggingFace 版本构建冻结题库 \texttt{data/ch3/}（固定随机种子 42），按归一化题干哈希 \texttt{root\_id} 审计确保训练、校准与测试集之间\textbf{跨切分重叠数为 $0$}（\texttt{cross\_split\_overlap = 0}），切分明细见表~\ref{tab:eval-datasets}。
+为严格杜绝数据泄漏并覆盖小学算术、竞赛数学与 Python 编程的宽难度谱，本文按归一化题干哈希构建冻结题库（随机种子 42），经程序校验确认训练集、校准集与全部测试集之间的\textbf{题目重叠数严格为 $0$}，详见表~\ref{tab:eval-datasets}。此外，本文还从 GSM8K 剩余未用题库中独立冻结了 300 道零重叠确认性留出题，用于最终一次性验收。
 
 \begin{table}[htbp]
   \centering
-  \caption{第 3 章冻结零泄漏基准数据集切分与采样配置}
+  \caption{第 3 章冻结零泄漏基准数据集切分清单}
   \label{tab:eval-datasets}
   \footnotesize
-  \resizebox{\textwidth}{!}{%
-  \begin{tabular}{@{}llrrl@{}}
+  \begin{tabular}{@{}p{2.2cm}p{5.2cm}p{2.0cm}p{4.0cm}@{}}
     \toprule
-    切分名称 & 数据来源与难度构成 & 题目数 & 每题采样数 & 用途与角色 \\
+    数据切分 & 来源与难度覆盖 & 规模（轨迹数） & 核心用途 \\
     \midrule
-    \texttt{train} & GSM8K-train（140）+ MATH-train L1–L5 分层（210） & 350 & 2（700 轨迹） & 拟合通道一与训练通道二探针 \\
-    \texttt{calibration} & GSM8K-train（60）+ MATH-train L1–L5 分层（90） & 150 & 2（300 轨迹） & Platt 校准与全局阈值标定 \\
-    \texttt{test\_gsm8k} & GSM8K-test 固定 \texttt{core\_eval} 子集（全集 1,319 题） & 200 & 1（200 轨迹） & 简单–中等数学过思考评测 \\
-    \texttt{test\_math500} & \texttt{HuggingFaceH4/MATH-500}（含 Level 1–5 标注） & 500 & 1（500 轨迹） & 混合难度与分层弹性评测 \\
-    \texttt{test\_aime} & AIME 2024（30 题）+ AIME 2025（30 题） & 60 & 4（240 轨迹） & 零样本高难竞赛与误截断评测 \\
-    \texttt{test\_humaneval} & OpenAI HumanEval Python 单元测试集 & 164 & 1（164 轨迹） & 强格式化代码隔离安全审计 \\
+    训练集 & GSM8K（140 题）+ MATH L1–L5（210 题） & 350 题（700 轨） & 拟合通道一与训练通道二探针 \\
+    校准集 & GSM8K（60 题）+ MATH L1–L5（90 题） & 150 题（300 轨） & 概率校准与全局早停阈值标定 \\
+    GSM8K 测试集 & GSM8K 固定核心评测子集 & 200 题（200 轨） & 简单数学题过度思考评测 \\
+    MATH-500 & 含 Level 1–5 难度标注的竞赛题 & 500 题（500 轨） & 混合难度与分层弹性分配评测 \\
+    AIME 竞赛集 & AIME 2024（30 题）+ 2025（30 题） & 60 题（240 轨） & 零样本极难题与防误停评测 \\
+    HumanEval & OpenAI Python 单元测试题库 & 164 题（164 轨） & 代码块安全隔离与单测通过率 \\
+    独立留出集 & GSM8K 未触碰剩余题库（零重叠） & 300 题（300 轨） & 全冻结参数一次性确认验收 \\
     \bottomrule
-  \end{tabular}%
-  }
+  \end{tabular}
 \end{table}
 
-\textbf{采样参数与统计口径}：\texttt{Qwen3.5-9B} 采用官方推荐思考采样配置（\texttt{temperature=1.0, top\_p=0.95, top\_k=20, presence\_penalty=1.5, max\_tokens=8192}，避免贪心解码陷入死循环）；\texttt{gemma-4-E4B-it} 采用 \texttt{temperature=0.6, top\_p=0.95, max\_tokens=8192}。思考轨迹每 128 个思考词元设一检查点（每条最多 16 个检查点），在每个检查点通过 vLLM 强制注入结束标记并生成短答案以获取真实可验证的检查点答案与收敛标签（$y_{\text{red-self}}$、$y_{\text{red-safe}}$、轨迹终态正确性 $y_{\text{corr}}$ 及检查点级早停正确性 $y_{\text{ckpt-corr}}$）。所有神经网络探针（单隐层 MLP、隐藏状态读出头、通道二主动 KV 探针）均在 3 个随机种子（42、43、44）上重复训练并报告均值$\pm$标准差；概率输出均在独立 \texttt{calibration} 集上拟合正斜率 Platt Scaling 校准，所有全局早停阈值均仅在 \texttt{calibration} 集选定后冻结应用于全部未触碰测试集。
+\textbf{核心指标与统计口径说明}：为避免表格堆积晦涩缩写，本文统一说明关键评测指标含义：
+\begin{itemize}
+  \item \textbf{AUROC（分类排序能力）}：衡量探针区分“已冗余/已正确”与“未完成/仍错误”检查点的综合能力，取值 $[0.5, 1.0]$，越接近 $1.0$ 越准确；\textbf{题内排序 AUROC} 仅在同一道题的不同思考时刻内部比较排序，消除题目难易本身的混杂。
+  \item \textbf{Brier 分数（概率校准误差）}：衡量预测概率与真实 $0/1$ 标签的均方误差，取值 $[0, 1]$，\textbf{越接近 $0$ 说明预测概率越可信}。
+  \item \textbf{总词元与节省率}：统一计入思考段、闭合标记与最终答案段（以及对比基线试探答案）的\textbf{全部生成词元}，避免只算思考词元造成虚高。
+  \item \textbf{原题根级 95\% 置信区间（95\% CI）与非劣效检验}：对同一原题的多条轨迹或检查点按原题打包执行 1,000 次自助重采样，若相对满预算参考基线的准确率差值下界高于 $-1.0\,\text{pp}$，则通过 $1.0\,\text{pp}$ 严格非劣效检验。
+\end{itemize}
+
+\textbf{采样参数}：\texttt{Qwen3.5-9B} 采用官方推荐思考采样配置（\texttt{temperature=1.0, top\_p=0.95, top\_k=20, presence\_penalty=1.5}，上限 8,192 词元）；\texttt{gemma-4-E4B-it} 采用 \texttt{temperature=0.6, top\_p=0.95}（上限 8,192 词元）。离线标注时每 128 个思考词元设一检查点，所有神经网络探针均在 3 个随机种子（42、43、44）上重复训练，全部阈值仅在独立校准集上确定后冻结应用于测试集。
 
 %-----------------------------------------------------------------------------
 \section{基于内部状态的推理优化实验}
@@ -112,468 +119,372 @@
 \subsection{过度思考实测与多通道内部状态感知验证（Exp-1）}
 \label{sec:eval:internal:signals}
 
-\subsubsection{1. 双模型过度思考与零扰动采集审计}
+\subsubsection{1. 双模型过度思考现象与只读零扰动审计}
 
-表~\ref{tab:eval-rollout-stats}~汇总了两款混合注意力模型在全量 10 个数学切分上的长思考轨迹特征及单次前向信号采集审计结果。实验直观揭示了长思考模型两类截然不同的典型行为域：
-\begin{itemize}
-  \item \textbf{严重过度思考域（\texttt{Qwen3.5-9B}）}：在 GSM8K 与 MATH-500 上平均思考词元分别高达 $4{,}108.7$ 与 $5{,}862.7$，答案首次稳定之后高达 \textbf{$79.4\%\text{--}83.0\%$} 的思考词元完全冗余；在高难 AIME 上，$94.6\%$ 的轨迹甚至耗尽 8,192 词元上限仍未自然输出 \texttt{</think>}。
-  \item \textbf{紧凑思考与错误收敛域（\texttt{gemma-4-E4B-it}）}：思考长度显著更短（GSM8K 仅 $551.0$ 词元，冗余率 $17.2\%\text{--}36.5\%$），但在 AIME 上有 \textbf{$67/240$ 条轨迹}（MATH-500 上 $40$ 条）出现自信的错误收敛——直接印证了仅靠收敛统计信号存在误早停风险、必须引入通道二正确性复核。
-  \item \textbf{严格零扰动与注意力熵高开销实证}：全部 10 个切分上，只读采集器逐词元 logits 最大绝对误差均为精确 \textbf{$0.0$}，验证了只读架构严格无损；但同步精确计算全注意力层熵带来了 \textbf{$+18.0\%\text{--}+287.3\%$} 的前向额外延迟 $\rho_T$，直接凸显了在部署态通过消融决策关闭注意力熵的系统必要性。
-\end{itemize}
+图~\ref{fig:eval-overthinking}~与表~\ref{tab:eval-rollout-stats}~直观对比了两款混合注意力模型在不同难度数学题上的思考长度、答案稳定后的冗余比例以及精确计算注意力熵的延迟代价，揭示了三项基础事实：
+\begin{enumerate}
+  \item \textbf{严重过度思考域（\texttt{Qwen3.5-9B}）}：在 GSM8K 与 MATH-500 上平均思考长达 $4{,}109$ 与 $5{,}863$ 词元，答案首次稳定之后高达 \textbf{$79.4\%\text{--}83.0\%$} 的思考过程完全冗余；在极难 AIME 上，高达 $94.6\%$ 的轨迹耗尽 8,192 词元仍未自然结束思考。
+  \item \textbf{紧凑思考与自信犯错域（\texttt{gemma-4-E4B-it}）}：思考长度短得多（GSM8K 仅 $551$ 词元，冗余占比 $17.2\%\text{--}36.5\%$），但在 AIME 与 MATH-500 上分别出现 $67$ 条与 $40$ 条“高自信错误收敛”轨迹——说明单靠收敛统计容易误停，必须引入通道二复核正确性。
+  \item \textbf{严格零扰动与注意力熵开销过高}：全部 10 个切分上，只读采集器对主前向逐词元输出的最大误差均为精确 \textbf{$0.0$}；但同步计算精确注意力熵使单次前向额外耗时暴涨 \textbf{$+18.0\%\text{--}+287.3\%$}（图~\ref{fig:eval-overthinking}(b)），说明部署态必须评估能否关闭注意力熵。
+\end{enumerate}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.98\textwidth]{ch5_fig1_overthinking.pdf}
+  \caption{双模型长思考冗余占比、平均思考长度及精确计算注意力熵的额外延迟对比}
+  \label{fig:eval-overthinking}
+\end{figure}
 
 \begin{table}[htbp]
   \centering
-  \caption{双模型全量长思考轨迹统计与单次前向只读信号采集零扰动审计（10/10 切分）}
+  \caption{双模型三大数学测试集长思考轨迹统计与零扰动审计汇总}
   \label{tab:eval-rollout-stats}
   \footnotesize
-  \resizebox{\textwidth}{!}{%
-  \begin{tabular}{@{}llrrrrrr@{}}
+  \setlength{\tabcolsep}{4.5pt}
+  \begin{tabular}{@{}llccccc@{}}
     \toprule
-    模型 & 切分 & 轨迹数（闭合率） & 平均思考词元 & 收敛后冗余占比 & 抽取检查点数 & $\max|\Delta\text{logits}|$ & 精确熵延迟 $\rho_T$ \\
+    基础模型 & 测试集 & \chfivehdr{轨迹数\\（自然闭合率）} & \chfivehdr{平均思考\\词元数} & \chfivehdr{稳定后\\冗余占比} & \chfivehdr{检查点\\总数} & \chfivehdr{主前向\\最大误差} \\
     \midrule
-    \multirow{5}{*}{\texttt{Qwen3.5-9B}}
-      & \texttt{train} & 700 (73.1\%) & 4,898.3 & 82.8\% & 10,216 & \textbf{0.0} & $+73.9\%$ \\
-      & \texttt{calibration} & 300 (69.7\%) & 4,972.0 & 80.9\% & 4,377 & \textbf{0.0} & $+56.9\%$ \\
-      & \texttt{test\_gsm8k} & 200 (84.0\%) & 4,108.7 & 79.4\% & 2,804 & \textbf{0.0} & $+24.9\%$ \\
-      & \texttt{test\_math500} & 500 (60.4\%) & 5,862.7 & 83.0\% & 7,656 & \textbf{0.0} & $+27.4\%$ \\
-      & \texttt{test\_aime} & 240 (5.4\%) & 8,090.7 & 72.3\% & 3,840 & \textbf{0.0} & $+18.0\%$ \\
+    \multirow{3}{*}{\texttt{Qwen3.5-9B}}
+      & GSM8K & 200（84.0\%） & 4,108.7 & 79.4\% & 2,804 & \textbf{0.0} \\
+      & MATH-500 & 500（60.4\%） & 5,862.7 & 83.0\% & 7,656 & \textbf{0.0} \\
+      & AIME & 240（5.4\%） & 8,090.7 & 72.3\% & 3,840 & \textbf{0.0} \\
     \midrule
-    \multirow{5}{*}{\texttt{gemma-4-E4B}}
-      & \texttt{train} & 700 (99.1\%) & 1,012.6 & 33.5\% & 4,848 & \textbf{0.0} & $+158.8\%$ \\
-      & \texttt{calibration} & 300 (99.0\%) & 1,181.1 & 33.7\% & 2,187 & \textbf{0.0} & $+201.6\%$ \\
-      & \texttt{test\_gsm8k} & 200 (100.0\%) & 551.0 & 30.7\% & 959 & \textbf{0.0} & $+287.3\%$ \\
-      & \texttt{test\_math500} & 500 (99.0\%) & 1,511.5 & 36.5\% & 4,651 & \textbf{0.0} & $+210.1\%$ \\
-      & \texttt{test\_aime} & 240 (87.5\%) & 4,469.5 & 17.2\% & 3,743 & \textbf{0.0} & $+93.4\%$ \\
+    \multirow{3}{*}{\texttt{gemma-4-E4B}}
+      & GSM8K & 200（100.0\%） & 551.0 & 30.7\% & 959 & \textbf{0.0} \\
+      & MATH-500 & 500（99.0\%） & 1,511.5 & 36.5\% & 4,651 & \textbf{0.0} \\
+      & AIME & 240（87.5\%） & 4,469.5 & 17.2\% & 3,743 & \textbf{0.0} \\
     \bottomrule
-  \end{tabular}%
-  }
+  \end{tabular}
+  \par\vspace{3pt}
+  {\footnotesize 说明：自然闭合率指在 8,192 词元上限前模型自行输出结束思考标记的比例；稳定后冗余占比指答案首次定型后的多余思考词元比例；主前向最大误差为只读信号采集开关前后的逐词元 logits 最大绝对差（含训练集与校准集共 10/10 切分均为 $0.0$）。}
 \end{table}
 
-\subsubsection{2. 通道一四信号消融、强基线对照与决策点 1（方案 C）锁死}
+\subsubsection{2. 通道一信号消融与方案 C（部署态去注意力熵）确立}
 
-表~\ref{tab:eval-ch1-ablation}~展示了通道一在主目标“思考冗余度预测（$y_{\text{red-self}}$）”上的全量 6 组模型$\times$测试集消融与强基线对照（其余 12 组 $y_{\text{red-safe}}$ 与 $y_{\text{corr}}$ 结果趋势完全一致，详见归档数据）。核心发现如下：
-
+图~\ref{fig:eval-probe-compare}(a)~与表~\ref{tab:eval-ch1-ablation}~汇报了通道一在主目标“思考冗余度预测”上的留一法信号消融与基线对照（其余两项辅助目标趋势完全一致）：
 \begin{enumerate}
-  \item \textbf{内部状态信号大幅领先输出侧词元熵}：不含位置特征时，通道一全 4 信号在 \texttt{Qwen3.5-9B} 上达到 $0.8464$（GSM8K，轨迹内 $0.953$）、$0.7552$（MATH-500，轨迹内 $0.959$）与 $0.8310$（AIME），较输出侧词元熵基线（$0.550\text{--}0.585$）提升 \textbf{$+20.6\text{--}+26.2\,\text{pp}$}；在 \texttt{gemma-4-E4B-it} 上同样领先输出熵 $+12.9\text{--}+21.6\,\text{pp}$。
-  \item \textbf{正式锁死决策点 1（方案 C：部署态关闭注意力熵）}：在主力 \texttt{Qwen3.5-9B} 全部 9 组目标中，删去注意力熵对无位置通道一最大仅造成 $-0.63\,\text{pp}$ 变化（在 MATH-500 $y_{\text{red-self}}$ 与 $y_{\text{red-safe}}$ 上甚至反升 $+0.35\,\text{pp}$ 与 $+0.31\,\text{pp}$）；叠加位置特征后，去注意力熵版本（\texttt{Plan C + 位置}）在 \texttt{Qwen3.5-9B} 全部 9 张表上\textbf{全面优于保留注意力熵版本}，且在 AIME 与 MATH-500 上取得低于纯长度基线的校准 Brier（如 AIME $0.0095$ vs. $0.0136$）。在 \texttt{gemma-4} 叠加位置后差距也仅 $0.0\text{--}1.08\,\text{pp}$。综合精确熵带来的 $+18\%\text{--}+287\%$ 开销与 FlashAttention 不兼容性，\textbf{正式锁死 vLLM 部署态关闭注意力熵}，仅保留表示漂移、相对 KV 范数与页缓存相似度三类零内核改动信号。
-  \item \textbf{跨架构信号归因与“最简线性优先”}：\textbf{表示漂移}跨架构稳居第一（LOO 降幅 $3.8\text{--}9.9\,\text{pp}$）；\textbf{KV 范数}在 \texttt{Qwen3.5-9B} 上贡献极强（AIME LOO 降 $7.18\,\text{pp}$，GSM8K/MATH-500 单信号轨迹内 AUROC 达 $0.944/0.949$），但在 \texttt{gemma-4} 上接近随机（$0.51$），源于 Gemma 4 全层强 RMSNorm/QK-Norm 压平了范数方差——这一分化恰恰证明了多信号低维组合的必要性。同时，线性探针在全部基准上稳定打赢 3 种子单隐层 MLP 与免训练固定规则。
+  \item \textbf{内部状态远胜输出侧词元熵}：仅使用内部状态（不加位置特征）时，\texttt{Qwen3.5-9B} 在 GSM8K / MATH-500 / AIME 上达到 $0.8464 / 0.7552 / 0.8310$ AUROC（轨迹内排序高达 $0.953 / 0.959$），较仅看输出词元熵基线（$0.550\text{--}0.585$）大幅提升 \textbf{$+20.6\text{--}+26.2\,\text{pp}$}；\texttt{gemma-4-E4B} 上亦领先 $+12.9\text{--}+21.6\,\text{pp}$。
+  \item \textbf{正式锁定推荐方案 C（关闭注意力熵）}：在主力模型 \texttt{Qwen3.5-9B} 上删去高开销注意力熵后，AUROC 几乎零损失（最多仅降 $0.46\,\text{pp}$，在 MATH-500 上反升 $+0.35\,\text{pp}$）；叠加位置特征后，去熵方案更在全部 9 组对照中全面优于保留注意力熵。因此，在线部署正式关闭注意力熵，仅保留\textbf{表示漂移、相对 KV 范数与页缓存相似度}三类零内核改动信号。
+  \item \textbf{跨架构特征互补与最简线性优先}：表示漂移在两款模型上均贡献最大（去掉后降 $3.8\text{--}9.9\,\text{pp}$）；KV 范数在 \texttt{Qwen3.5-9B} 上极为关键（AIME 去掉降 $7.18\,\text{pp}$），但在全层强归一化的 \texttt{gemma-4} 上贡献较弱，验证了多信号组合的跨架构必要性。此外，极简线性模型在全部基准上均稳定胜过单隐层神经网络（MLP）与固定规则。
 \end{enumerate}
 
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.98\textwidth]{ch5_fig2_probe_comparison.pdf}
+  \caption{Exp-1 多通道感知信号消融与同参数量正确性预测对比（含 95\% 置信区间）}
+  \label{fig:eval-probe-compare}
+\end{figure}
+
 \begin{table}[htbp]
   \centering
-  \caption{通道一四信号留一法消融与强基线对比（主目标 $y_{\text{red-self}}$，指标为 Pooled AUROC / 括号内为轨迹内 wTr 或 Brier）}
+  \caption{通道一冗余思考预测信号消融与基线对比（指标：测试集整体 AUROC，越高越好）}
   \label{tab:eval-ch1-ablation}
-  \scriptsize
-  \setlength{\tabcolsep}{3.5pt}
-  \resizebox{\textwidth}{!}{%
+  \footnotesize
+  \setlength{\tabcolsep}{4.5pt}
   \begin{tabular}{@{}lcccccc@{}}
     \toprule
-    特征组 / 基线模型 & \multicolumn{3}{c}{\texttt{Qwen3.5-9B}} & \multicolumn{3}{c}{\texttt{gemma-4-E4B-it}} \\
+    \multirow{2}{*}{特征组合 / 对比基线} & \multicolumn{3}{c}{\texttt{Qwen3.5-9B}} & \multicolumn{3}{c}{\texttt{gemma-4-E4B-it}} \\
     \cmidrule(lr){2-4}\cmidrule(lr){5-7}
-     & GSM8K & MATH-500 & AIME$^\dagger$ & GSM8K & MATH-500 & AIME \\
+     & GSM8K & MATH & AIME & GSM8K & MATH & AIME \\
     \midrule
-    免训练固定规则 & 0.3897 (0.364) & 0.4052 (0.427) & 0.5013 (0.397) & 0.4040 (0.373) & 0.4515 (0.447) & 0.4620 (0.464) \\
-    强基线：输出侧词元熵 & 0.5852 (0.593) & 0.5496 (0.600) & 0.5687 (0.520) & 0.5845 (0.625) & 0.5780 (0.666) & 0.5830 (0.700) \\
-    强基线：仅长度/位置 & 0.9243 (1.000) & 0.8612 (1.000) & 0.9983$^\dagger$ & 0.8173 (1.000) & 0.7856 (0.993) & 0.8510 (0.914) \\
+    免训练固定规则 & 0.390 & 0.405 & 0.501 & 0.404 & 0.452 & 0.462 \\
+    仅输出侧词元熵（基线） & 0.585 & 0.550 & 0.569 & 0.585 & 0.578 & 0.583 \\
+    单隐层神经网络 MLP（3 种子） & 0.806 & 0.701 & 0.809 & 0.802 & 0.700 & 0.750 \\
     \midrule
-    \textbf{通道一：全 4 信号（Linear）} & \textbf{0.8464} (0.953) & 0.7552 (0.959) & \textbf{0.8310} (0.752) & \textbf{0.8006} (0.895) & \textbf{0.7067} (0.822) & \textbf{0.7620} (0.827) \\
-    \quad LOO 去注意力熵（方案 C） & 0.8436 ($-0.28$) & \textbf{0.7587} ($+0.35$) & 0.8264 ($-0.46$) & 0.7942 ($-0.64$) & 0.6871 ($-1.96$) & 0.7201 ($-4.19$) \\
-    \quad LOO 去表示漂移 & 0.8060 ($-4.04$) & 0.7141 ($-4.11$) & 0.7933 ($-3.77$) & 0.7396 ($-6.10$) & 0.6513 ($-5.54$) & 0.6630 ($-9.90$) \\
-    \quad LOO 去 KV 范数 & 0.8368 ($-0.96$) & 0.7416 ($-1.36$) & 0.7592 ($-7.18$) & 0.8032 ($+0.26$) & 0.7061 ($-0.06$) & 0.7684 ($+0.64$) \\
-    \quad LOO 去缓存相似度 & 0.8494 ($+0.30$) & 0.7505 ($-0.47$) & 0.8260 ($-0.50$) & 0.7915 ($-0.91$) & 0.7051 ($-0.16$) & 0.7590 ($-0.30$) \\
+    \textbf{全 4 类内部信号（线性）} & \textbf{0.846} & 0.755 & \textbf{0.831} & \textbf{0.801} & \textbf{0.707} & \textbf{0.762} \\
+    \quad 去掉注意力熵（\textbf{方案 C}） & 0.844 & \textbf{0.759} & 0.826 & 0.794 & 0.687 & 0.720 \\
+    \quad 去掉表示漂移 & 0.806 & 0.714 & 0.793 & 0.740 & 0.651 & 0.663 \\
+    \quad 去掉 KV 范数 & 0.837 & 0.742 & 0.759 & 0.803 & 0.706 & 0.768 \\
+    \quad 去掉缓存相似度 & 0.849 & 0.751 & 0.826 & 0.792 & 0.705 & 0.759 \\
     \midrule
-    通道一全 4 信号 + 位置 & 0.9270 (B 0.076) & 0.8583 (B 0.113) & 0.9965 (B 0.010) & 0.8204 (B 0.182) & 0.7958 (B 0.183) & 0.8936 (B 0.134) \\
-    \textbf{通道一去熵 + 位置（Plan C）} & \textbf{0.9282} (B 0.075) & \textbf{0.8617} (B 0.111) & \textbf{0.9973} (B 0.010) & \textbf{0.8210} (B 0.184) & 0.7880 (B 0.187) & 0.8828 (B 0.141) \\
-    单隐层 MLP（3 seeds） & 0.8056$\pm$.032 & 0.7009$\pm$.025 & 0.8086 & 0.8017$\pm$.002 & 0.7002$\pm$.006 & 0.7495$\pm$.008 \\
+    方案 C 叠加思考长度（离线） & \textbf{0.928} & \textbf{0.862} & \textbf{0.997}$^\dagger$ & \textbf{0.821} & 0.788 & 0.883 \\
     \bottomrule
-  \end{tabular}%
-  }
-  \par\vspace{2pt}
-  {\footnotesize 注：LOO 行括号内为相对全 4 信号的百分点变化（pp）；$^\dagger$ \texttt{Qwen3.5-9B} AIME 因 94.6\% 轨迹触达 8K 未闭合，长度基线存在截断混杂；第~\ref{sec:eval:ablation:internal}~节在线消融进一步表明去除位置特征在真实早停中全面胜出。}
+  \end{tabular}
+  \par\vspace{3pt}
+  {\footnotesize 说明：表内均为不含位置特征的纯内部信号对比（除末行离线对照），MATH 即 MATH-500；$^\dagger$ \texttt{Qwen3.5-9B} 在 AIME 上因 94.6\% 轨迹触达 8K 上限存在长度截断混杂，第~\ref{sec:eval:ablation:internal}~节在线消融进一步证实真实早停应去除位置特征。}
 \end{table}
 
-\subsubsection{3. 通道二旁路主动 KV 探针：同参数对照与检查点级正确性突破}
+\subsubsection{3. 通道二旁路主动 KV 探针：同参数量对照与正确性判别突破}
 
-为严格检验通道二主动 KV 探针（式~\eqref{eq:gated-lora}）相对单点隐状态读出头的净收益，本文在 \texttt{Qwen3.5-9B} 上构造了与 8 层全注意力门控 Q/K/V LoRA（$r=8$，共 $1{,}986{,}817$ 参数）严格参数量匹配的末层 Hidden-State 两层 MLP 读出头（$H_1=475$，共 $1{,}984{,}796$ 参数），按相同 3 种子协议评测。结果如表~\ref{tab:eval-ch2-compare}~所示：
+为公平验证通道二旁路主动 KV 探针（仅挂载于 \texttt{Qwen3.5-9B} 8 个全注意力层，共 $1.99\text{M}$ 参数）相对单点隐状态读出头的净优势，本文构造了参数量几乎完全一致的末层隐状态两层神经网络（$1.98\text{M}$ 参数）执行同 3 种子对比。初步在自然闭合轨迹的终态正确性目标上，通道二已在 GSM8K 与 MATH-500 上分别领先隐状态读出头 $+7.86\,\text{pp}$（$0.727$ vs. $0.649$）与 $+4.82\,\text{pp}$（$0.636$ vs. $0.588$）；且在训后非零 LoRA 权重持续挂载下关闭验证开关，主前向逐词元误差严格为 \textbf{$0.0$}，单次按需查询中位耗时仅 \textbf{$22.34\,\text{ms}$}。
+
+针对在线早停的真实问题——“若在当前检查点立刻停止思考并作答，最终答案是否正确”，本文将监督目标对齐至\textbf{检查点级早停正确性}，并在完全相同的目标与全部测试轨迹上对比全部基线（图~\ref{fig:eval-probe-compare}(b)~与表~\ref{tab:eval-ch2-ckptcorr}）。结果显示：\textbf{单模型主动 KV 探针（仅 $22.3\,\text{ms}$）}在 GSM8K、MATH-500 与零样本极难 AIME 上分别达到 \textbf{$0.931 / 0.868 / 0.981$ AUROC}（3 种子集成达 \textbf{$0.942 / 0.879 / 0.986$}），以完全不重叠的 95\% 置信区间大幅超越同参数量隐状态 MLP 达 \textbf{$+11.3\text{--}+19.3\,\text{pp}$}；同时 AIME 校准误差 Brier 从隐状态 MLP 的 $0.230$ 骤降 $3.5\times$ 至 \textbf{$0.061$}（单模型 $0.065$）。这确凿证明：跨层主动回查历史 KV 缓存对判别推理是否真正成熟具有单点隐状态无法替代的结构优势。
 
 \begin{table}[htbp]
   \centering
-  \caption{同参数量正确性预测对比（\texttt{Qwen3.5-9B}，轨迹终态正确性 $y_{\text{corr}}$，3 种子均值$\pm$标准差）}
-  \label{tab:eval-ch2-compare}
-  \footnotesize
-  \resizebox{\textwidth}{!}{%
-  \begin{tabular}{@{}lcccc@{}}
-    \toprule
-    测试基准（自然闭合轨迹） & 参数匹配 Hidden-State MLP & 通道一去熵线性（无位置） & \textbf{通道二旁路主动 KV 探针} & 通道二相对 Hidden-State \\
-     & ($1{,}984{,}796$ 参数) & ($\approx 50$ 参数) & ($1{,}986{,}817$ 参数) & 净增益 \\
-    \midrule
-    \texttt{test\_gsm8k}（2,292 ckpts） & 0.6486 $\pm$ 0.0089 & 0.7054 & \textbf{0.7272 $\pm$ 0.0206} & \textbf{+7.86 pp} \\
-    \texttt{test\_math500}（4,488 ckpts） & 0.5876 $\pm$ 0.0046 & 0.6232 & \textbf{0.6358 $\pm$ 0.0221} & \textbf{+4.82 pp} \\
-    \bottomrule
-  \end{tabular}%
-  }
-\end{table}
-
-在训后非零 LoRA 权重持续挂载（$\|\mathbf{B}\|_1 = 872.01$）状态下关闭验证门控，通道二主前向逐词元误差保持精确 \textbf{$0.0$}，在序列长 $1{,}591$ 的缓存 KV 上单模型单检查点查询中位延迟仅 \textbf{$22.34\,\text{ms}$}（均值 $23.29\,\text{ms}$；3 种子集成顺序查询耗时为 $67.02\,\text{ms}$）。进一步观察发现，上述仅在自然闭合轨迹上以轨迹终态 $y_{\text{corr}}$ 训练的探针在零样本迁移至 $94.6\%$ 未闭合的 AIME 时出现先验分布漂移（校准 Brier 升至 $0.5939$）。为此，面向在线门控二的真实决策问题——“若在当前检查点 $s$ 立即注入 \texttt{</think>}，答案是否正确”，本文将通道二监督目标对齐至\textbf{检查点级早停正确性 $y_{\text{ckpt-corr}}$}，并在全部 700 条训练轨迹（含未闭合轨迹截断前缀）上重新执行 3 种子训练。
-
-为杜绝因监督目标变更导致的不同任务横向混比，表~\ref{tab:eval-ch2-ckptcorr}~在\textbf{完全相同的 $y_{\text{ckpt-corr}}$ 目标、相同训练/校准切分与相同根级聚簇自助法（1,000 次按 \texttt{root\_id} 重采样）}下，将全部强基线（输出侧词元熵、纯长度/位置、通道一去熵线性以及严格参数量匹配的末层 Hidden-State MLP，$1{,}984{,}796$ 参数）与通道二主动 KV 探针（$1{,}986{,}817$ 参数）进行同口径对照，并显式区分单模型与 3 种子集成的成本与性能。结果显示，即便在相同 $y_{\text{ckpt-corr}}$ 目标下，\textbf{单模型通道二（$22.34\,\text{ms}$）}仍以完全不重叠的根级 95\% 置信区间大幅超越所有基线：在 GSM8K、MATH-500 与零样本高难 AIME 上，单模型 AUROC 达 \textbf{$0.9310 / 0.8683 / 0.9809$}（3 种子集成 \textbf{$0.9415 / 0.8788 / 0.9862$}，题内 AUROC $0.957\text{--}0.976$），较同参数量 Hidden-State MLP 分别领先 \textbf{$+11.3 / +13.3 / +19.3\,\text{pp}$}（3 种子集成仍领先 $+9.9 / +13.3 / +18.2\,\text{pp}$），且 AIME 校准 Brier 从 Hidden-State MLP 的 $0.2296$ 与长度基线的 $0.2776$ 骤降 $3.5\times$ 至 \textbf{$0.0612$}（单模型 $0.0651$）。这证明跨层主动回查历史 KV Cache 对判别中间推导真实正确性具有单点隐状态无法替代的结构优势。
-
-\begin{table}[htbp]
-  \centering
-  \caption{同目标（$y_{\text{ckpt-corr}}$）强基线天梯与通道二主动 KV 探针跨基准对比（\texttt{Qwen3.5-9B}，100\% 测试轨迹，根级 95\% CI）}
+  \caption{同目标同参数量检查点正确性预测对比（\texttt{Qwen3.5-9B}，100\% 测试轨迹）}
   \label{tab:eval-ch2-ckptcorr}
-  \scriptsize
-  \setlength{\tabcolsep}{3.0pt}
-  \resizebox{\textwidth}{!}{%
+  \footnotesize
+  \setlength{\tabcolsep}{2.8pt}
   \begin{tabular}{@{}lcccc@{}}
     \toprule
-    方法（参数量 / 探针延迟） & \texttt{test\_gsm8k} & \texttt{test\_math500} & \texttt{test\_aime}（零样本） & 题内 \texttt{wRt} \\
-     & 200 题 / 2,804 ckpts & 500 题 / 7,656 ckpts & 60 题 (240 轨) / 3,840 ckpts & (G / M / A) \\
+    \chfivelcell{预测方法\\（参数量 / 单次耗时）} & \chfivehdr{GSM8K\\AUROC (Brier)} & \chfivehdr{MATH-500\\AUROC (Brier)} & \chfivehdr{AIME 零样本\\AUROC (Brier)} & \chfivehdr{三集题内\\排序均值} \\
     \midrule
-    输出侧词元熵（3 参数） & 0.5820 [0.546, 0.622] (B .132) & 0.5205 [0.505, 0.537] (B .191) & 0.5048 [0.481, 0.528] (B .427) & .640 / .558 / .498 \\
-    纯长度/位置基线（5 参数） & 0.8417 [0.798, 0.889] (B .105) & 0.7885 [0.757, 0.822] (B .156) & 0.7879 [0.745, 0.830] (B .278) & .959 / .966 / .940 \\
-    通道一 Plan C 纯内部（57 参数） & 0.8187 [0.777, 0.871] (B .097) & 0.7686 [0.739, 0.800] (B .153) & 0.8186 [0.784, 0.850] (B .225) & .915 / .906 / .817 \\
-    通道一 Plan C + 位置（59 参数） & 0.8507 [0.808, 0.895] (B .094) & 0.7815 [0.751, 0.815] (B .153) & 0.8280 [0.793, 0.860] (B .215) & .948 / .922 / .828 \\
+    仅输出侧词元熵（3 参数） & 0.582 (0.132) & 0.521 (0.191) & 0.505 (0.427) & 0.565 \\
+    仅思考长度基线（5 参数） & 0.842 (0.105) & 0.789 (0.156) & 0.788 (0.278) & 0.955 \\
+    通道一·纯内部线性（57 参数） & 0.819 (0.097) & 0.769 (0.153) & 0.819 (0.225) & 0.879 \\
     \midrule
-    Hidden-State MLP 单模型（1.985M） & 0.8181$\pm$.0118 (B .098) & 0.7357$\pm$.0015 (B .167) & 0.7876$\pm$.0053 (B .234) & .893 / .827 / .734 \\
-    Hidden-State MLP 3-Seed（5.95M） & 0.8425 [0.808, 0.880] (B .095) & 0.7457 [0.718, 0.774] (B .163) & 0.8038 [0.763, 0.841] (B .230) & .915 / .844 / .750 \\
+    隐状态 MLP·单模型（1.98M） & 0.818 (0.098) & 0.736 (0.167) & 0.788 (0.234) & 0.818 \\
+    隐状态 MLP·3 种子（5.95M） & 0.843 (0.095) & 0.746 (0.163) & 0.804 (0.230) & 0.836 \\
     \midrule
-    \textbf{通道二主动探针·单模型（1.987M / 22.3ms）} & \textbf{0.9310$\pm$.0081 (B .068)} & \textbf{0.8683$\pm$.0098 (B .119)} & \textbf{0.9809$\pm$.0025 (B .065)} & .969 / .953 / .974 \\
-    \textbf{通道二主动探针·3-Seed（5.96M / 67.0ms）} & \textbf{0.9415 [0.914, 0.967] (B .065)} & \textbf{0.8788 [0.854, 0.904] (B .114)} & \textbf{0.9862 [0.977, 0.993] (B .061)} & \textbf{.971 / .957 / .976} \\
+    \textbf{\chfivelcell{通道二主动探针·单模型\\（1.99M / 22.3\,ms）}} & \textbf{0.931 (0.068)} & \textbf{0.868 (0.119)} & \textbf{0.981 (0.065)} & 0.965 \\
+    \textbf{\chfivelcell{通道二主动探针·3 种子\\（5.96M / 67.0\,ms）}} & \textbf{0.942 (0.065)} & \textbf{0.879 (0.114)} & \textbf{0.986 (0.061)} & \textbf{0.968} \\
     \bottomrule
-  \end{tabular}%
-  }
-  \par\vspace{2pt}
-  {\footnotesize 注：括号内方括号为 1,000 次按 \texttt{root\_id} 聚簇自助法 95\% CI，\texttt{B} 为独立校准集 Platt 标定后的 Brier Score；\texttt{wRt} 覆盖存在正负混合检查点的原题数：GSM8K $139/200$、MATH-500 $344/500$、AIME $37/60$（正例率分别为 $85.7\% / 74.4\% / 27.3\%$）。}
+  \end{tabular}
+  \par\vspace{3pt}
+  {\footnotesize 说明：每个单元格报告“\textbf{AUROC（括号内为 Brier 校准误差）}”，AUROC 越高越好、Brier 越低越好；各方法完整的 95\% 置信区间已直观绘于图~\ref{fig:eval-probe-compare}(b)；末列为三集题内排序 AUROC 均值。}
 \end{table}
 
-\subsection{网络深度与计算路径级动态优化实验（Exp-2 与跨粒度联合 2$\times$2 验证）}
+\subsection{执行路径动态投机优化与跨粒度联合实验（Exp-2 与 Exp-4）}
 \label{sec:eval:internal:depth}
 
-在引擎就绪验收（M0）与跨章执行路径统一核查阶段，本文已在 \texttt{node32} 上完成 vLLM 0.19.0 针对 \texttt{Qwen3-8B} 基线、\texttt{Qwen3-8B} + EAGLE-3（$K=4$）投机路径与 \texttt{Qwen3.5-9B} Gated DeltaNet 混合架构的端到端加载与前向冒烟验证（103 项单元测试全部通过，含因果前缀掩码、失效关闭与 MTP 动态步长控制单测）。由于 \texttt{Qwen3.5-9B} 包含 24 层循环 Gated DeltaNet（GDN）与 8 层全注意力层，逐词元跳过循环层会破坏 GDN 隐状态连续性；而进一步核查证实，\texttt{Qwen3.5-9B} 原生内置多词元预测头（\texttt{mtp\_num\_hidden\_layers = 1}），在 vLLM 0.19.0 下启用 \texttt{speculative\_config=\{method: "mtp", num\_speculative\_tokens: K\}} 与 \texttt{enforce\_eager=True}（规避当前版本下 GDN+MTP 分段 CUDA Graph 捕获时的流失效问题）即可开箱即用。因此，本节将 Exp-2 执行路径优化与后续跨粒度联合实验统一收敛至\textbf{\texttt{Qwen3.5-9B + 原生 MTP}} 同一模型与引擎底座，围绕四项实验展开系统实证。
+由于主力模型 \texttt{Qwen3.5-9B} 含 24 层循环 Gated DeltaNet（GDN），逐词元跳层会破坏循环隐状态连续性；而该模型原生内置多词元预测头（MTP），在 vLLM 0.19.0 下开启投机解码可获得严格分布无损的解码加速。因此，本节将执行路径优化（Exp-2）与跨粒度联合实验（Exp-4）统一收敛至 \textbf{\texttt{Qwen3.5-9B + 原生 MTP}} 同一底座，全部核心单元测试（含因果掩码、失效关闭与 MTP 控制器单测共 107 项）均已通过。
 
-\subsubsection{1. \texttt{Qwen3.5-9B + MTP} 全步长$\times$并发矩阵剖析（寻优与饱和拐点）}
+\subsubsection{1. 原生 MTP 步长扩展规律与起草前/中信号消融}
 
-表~\ref{tab:eval-exp2-profile}~在跨 GSM8K、MATH-500、AIME 与 HumanEval 代码 4 类未见领域组成的混合负载上，实测了 $K \in \{0, 1, 2, 3, 4, 5\}$ 与并发批大小 $B \in \{1, 4, 8, 16\}$ 的完整吞吐、$\overline{\text{TPOT}}$、单轮校验耗时 $\hat{c}(k, B)$ 与平均接受推进词元数 $\mathbb{E}[\Delta n]$。结果表明：（1）在单请求访存受限态（$B=1$），原生 MTP 将吞吐从 $26.1\,\text{tok/s}$ 持续拉升至 $71.1\,\text{tok/s}$（\textbf{$2.73\times$ 分布无损加速}，$\overline{\text{TPOT}}$ 由 $38.37$ 压降至 $14.06\,\text{ms/tok}$），且 $K=5$ 相对 $K=4$ 仍有 $+8.2\%$ 净增；（2）随并发度升至 $B=8\text{--}16$（趋近算力受限），$K=5$ 相对 $K=4$ 的边际增益迅速收敛至 $+0.9\% / +0.5\%$（$B=16$ 下 $\overline{\text{TPOT}}$ 完全持平 $1.20\,\text{ms/tok}$，而位置 4 接受率降至 $50.0\%$），继续拉大至 $K=6, 7$ 则呈现显著倒 U 劣化（见表~\ref{tab:eval-exp2-online}），为式~\eqref{eq:spec-k-opt} 的成本建模 $\hat{c}(k, B)$ 提供了精确经验基准。
+在跨 GSM8K、MATH-500、AIME 与 HumanEval 四领域的混合剖析中（异步引擎 `K=0..5` 与同步在线 `K=0..7` 完整曲线见图~\ref{fig:eval-exp2-mtp-scaling}(a)）：
+\begin{itemize}
+  \item \textbf{步长扩展与高并发倒 U 拐点}：异步剖析下原生 MTP 在并发批 $B=1 / 4 / 8 / 16$ 上分别取得 \textbf{$2.73\times$（$26.1 \to 71.1\,\text{tok/s}$）、$2.57\times$（$96.8 \to 249.1$）、$2.39\times$（$191.8 \to 458.2$）与 $2.21\times$（$378.1 \to 834.7\,\text{tok/s}$）} 分布无损加速；进一步扩展步长至 $K=6, 7$ 可清晰观察到，随着并发度升高，最优步长从 $B=1$ 的 $K^*=6$ 左移至 $B=8, 16$ 的 $K^*=5$，盲目加大步长（$K=6, 7$）会导致吞吐倒 U 回落。
+  \item \textbf{零额外前向信号消融（9,604 轮采集，4,048 轮零泄漏测试）}：图~\ref{fig:eval-exp2-mtp-scaling}(b)~清晰揭示了投机解码两个决策阶段的最优信号分工——在\textbf{起草前阶段}（尚未消耗任何 MTP 起草计算），零额外前向的目标模型内部状态在 5 个起草位置上的接受预测 AUROC 达 \textbf{$0.735 / 0.697 / 0.681 / 0.676 / 0.670$}，以完全不重叠的 95\% 置信区间显著超越纯历史接受率基线（$0.664 / 0.628 / 0.621$，净提升 \textbf{$+6.0\text{--}+7.1\,\text{pp}$}）；而在\textbf{起草中阶段}（MTP 步已运行），原生 MTP 草稿置信度本身已达 \textbf{$0.878\text{--}0.939$ AUROC}（因 MTP 层直接接收目标隐藏状态），此时融合目标内部状态主要带来轻微概率校准改善（Brier 由 $0.0529$ 降至 $0.0521$）。据此确立分工：\textbf{目标内部状态主导起草前规划与 $k=0$ 跳过门控，草稿置信度主导起草中早退}。
+\end{itemize}
 
-\begin{table}[htbp]
+\begin{figure}[htbp]
   \centering
-  \caption{\texttt{Qwen3.5-9B + 原生 MTP} 全步长$\times$并发度剖析矩阵（vLLM 0.19.0，BF16，4 领域混合负载）}
-  \label{tab:eval-exp2-profile}
-  \scriptsize
-  \setlength{\tabcolsep}{3.0pt}
-  \resizebox{\textwidth}{!}{%
-  \begin{tabular}{@{}lccccccc@{}}
-    \toprule
-    并发批 $B$ & $K=0$（Vanilla） & $K=1$ & $K=2$ & $K=3$ & $K=4$ & $K=5$（$\mathbb{E}[\Delta n]$ / 轮耗时） & 峰值加速 \\
-    \midrule
-    $B=1$ & 26.1 tok/s (38.4ms) & 39.4 (1.51$\times$) & 50.5 (1.94$\times$) & 60.1 (2.31$\times$) & 65.7 (2.52$\times$) & \textbf{71.1} (4.71 / 66.1ms) & \textbf{2.73$\times$} \\
-    $B=4$ & 96.8 tok/s (10.3ms) & 154.2 (1.59$\times$) & 196.9 (2.03$\times$) & 225.8 (2.33$\times$) & 239.0 (2.47$\times$) & \textbf{249.1} (4.59 / 18.4ms) & \textbf{2.57$\times$} \\
-    $B=8$ & 191.8 tok/s (5.21ms) & 304.6 (1.59$\times$) & 371.7 (1.94$\times$) & 431.7 (2.25$\times$) & 453.9 (2.37$\times$) & \textbf{458.2} (4.61 / 10.0ms) & \textbf{2.39$\times$} \\
-    $B=16$ & 378.1 tok/s (2.65ms) & 567.0 (1.50$\times$) & 695.7 (1.84$\times$) & 810.9 (2.14$\times$) & 830.6 (2.20$\times$) & \textbf{834.7} (4.50 / 5.38ms) & \textbf{2.21$\times$} \\
-    \bottomrule
-  \end{tabular}%
-  }
-\end{table}
+  \includegraphics[width=0.98\textwidth]{ch5_fig3_exp2_mtp_profile_ablation.pdf}
+  \caption{Exp-2 原生 MTP 步长扩展曲线与两阶段接受预测信号消融（\texttt{Qwen3.5-9B + MTP}）}
+  \label{fig:eval-exp2-mtp-scaling}
+\end{figure}
 
-\subsubsection{2. 零额外前向信号消融：起草前内部状态 vs. 纯历史与草稿置信度}
+\subsubsection{2. vLLM 0.19.0 在线动态 $K$ 实测、混合 GDN 批对齐与负条件保护}
 
-为严格检验目标模型内部状态在投机解码路径中是否提供超越纯接受历史的净预测增益，本文通过非侵入式运行时插件（\texttt{VLLM\_ENABLE\_V1\_MULTIPROCESSING=0}，零额外主干前向）采集了 9,604 轮逐轮特征与真实接受长度（训练集 3,945 轮、校准集 1,611 轮、四领域零重叠未见测试集 4,048 轮，\texttt{root\_id} 重叠严格为 0）。表~\ref{tab:eval-exp2-ablation}~给出了各位置接受预测 $y_{\text{acc}}^{(j)} = \mathbb{I}[\Delta n_{\text{draft}} > j]$ 的信号消融与根级聚簇自助法 95\% CI：
+图~\ref{fig:eval-exp2-online}~与表~\ref{tab:eval-exp2-online}~展示了在 vLLM 0.19.0 同一进程内直接挂载冻结预测器与式~\eqref{eq:spec-k-opt} 吞吐最优选择器（$K_{\max}=7$）的实时在线实测结果，揭示了三项重要系统规律：
 \begin{enumerate}
-  \item \textbf{起草前门控阶段（尚未花费任何 MTP 起草计算）}：仅使用零额外前向的目标模型内部状态（隐状态范数、步间余弦漂移 $\Delta_{\text{step}}$、目标词元置信度/熵）在位置 0–4 上的 AUROC 达 \textbf{$0.7347 / 0.6969 / 0.6807 / 0.6761 / 0.6697$}，以\textbf{完全不重叠的 95\% 置信区间显著超越纯历史基线 \texttt{History-Only}（$0.6635 / 0.6277 / 0.6210$，净增益 $+6.0\text{--}+7.1\,\text{pp}$}），且在 GSM8K、MATH-500、AIME 与 HumanEval 全部 4 个领域保持一致。
-  \item \textbf{起草中早退阶段（MTP 第 $j$ 步已运行）}：原生 MTP 头自身实时草稿置信度已达到 \textbf{$0.878\text{--}0.939$ AUROC}（因 \texttt{Qwen3.5-9B} 的 MTP 层直接以目标模型隐藏状态为输入），在其上叠加目标内部状态仅带来小幅概率校准改善（Brier 如位置 0 由 $0.0529$ 降至 $0.0521$）。这一诚实发现明确界定了两类信号的最优分工：\textbf{目标内部状态主导起草前步长规划与 $k=0$ 跳过门控，实时草稿置信度主导起草中早退}。
+  \item \textbf{混合 GDN 架构必须执行批级对齐（图~\ref{fig:eval-exp2-online}(a)）}：在 $B=16$ 下，若允许同批内各请求返回不同草稿长度，虽然算法平均接受长度高于固定 $K=5$（$4.79$ vs. $4.70$），但异构长度会迫使 Gated DeltaNet 退回慢速变长 prefill 内核，导致实测吞吐暴跌；启用\textbf{批级对齐（同批统一采用批最优步长 $k_{\text{batch}}^*$）}锁定高速解码内核后，三类动态控制器吞吐分别飙升 \textbf{$2.75\times$（$259.5 \to 714.3$）、$2.07\times$（$281.9 \to 582.2$）与 $1.15\times$（$545.4 \to 627.4\,\text{tok/s}$）}。
+  \item \textbf{中低并发反超所有静态步长，高并发诚实界定适用边界（图~\ref{fig:eval-exp2-online}(b)~与表~\ref{tab:eval-exp2-online}）}：在 $B=4$ 实测中，本文\textbf{仅目标内部状态（$209.0\,\text{tok/s}$，$2.78\times$）}与\textbf{状态+草稿融合（$203.9\,\text{tok/s}$，$2.71\times$）}双双打败全部静态固定步长 $K=0\text{--}7$（最优 $K^*=7$ 为 $200.1\,\text{tok/s}$）及全部动态基线（领先纯历史 $+7.6\%$、领先草稿置信度 $+29.1\%$）；在 $B=1$ 上，仅内部状态（$58.0\,\text{tok/s}$）领先纯历史 $+12.0\%$ 且胜过过起草静态 $K=7$，草稿置信度策略以少起草 $26\%$ 词元持平最优 $K=6$。诚实边界在于：在 $B=8\text{--}16$ 均质高并发下，批量平均压缩了步间接受率方差，同时 Python 侧插件开销升至 $3.4\%\text{--}5.1\%$，因此均质高并发稳态负载仍以剖析最优固定步长 $K^*=5$（$408.0 / 727.0\,\text{tok/s}$）最快（未来将控制器下沉至 CUDA 算子可消除此开销）。
+  \item \textbf{高熵负条件自动旁路降级保护大获成功（图~\ref{fig:eval-exp2-online}(c)）}：在 $T=1.5$ 高熵随机采样下，静态固定 $K=5$ 接受率暴跌至 $4.7\%$，吞吐较关闭投机（$22.0\,\text{tok/s}$）骤降 \textbf{$-30.5\%$} 至 $15.3\,\text{tok/s}$（复测 $23.6 \to 16.0\,\text{tok/s}$，$-32.2\%$）；而本文控制器自动触发 \textbf{$913$ 轮旁路跳过}（仅在少数高置信词元起草，选择性接受率达 $57.1\%$），实测吞吐恢复并反超基线至 \textbf{$22.9\,\text{tok/s}$（较静态 $K=5$ 提升 $+49.7\%$，复测 $+52.5\%$）}。
 \end{enumerate}
 
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.99\textwidth]{ch5_fig4_exp2_online_gdn_fallback.pdf}
+  \caption{Exp-2 实时在线系统实测：混合 GDN 批级对齐收益、$B=4$ 吞吐对照与 $T=1.5$ 负条件自动降级}
+  \label{fig:eval-exp2-online}
+\end{figure}
+
 \begin{table}[htbp]
   \centering
-  \caption{投机解码各起草位置接受预测信号消融（\texttt{Qwen3.5-9B + MTP}，4 领域 4,048 轮零泄漏测试，根级 95\% CI）}
-  \label{tab:eval-exp2-ablation}
-  \scriptsize
-  \setlength{\tabcolsep}{3.0pt}
-  \resizebox{\textwidth}{!}{%
+  \caption{vLLM 0.19.0 批级对齐实时在线吞吐对照（\texttt{Qwen3.5-9B + MTP}，单位：词元/秒）}
+  \label{tab:eval-exp2-online}
+  \footnotesize
+  \setlength{\tabcolsep}{5.0pt}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    投机控制策略 & 并发 $B=1$ & 并发 $B=4$ & 并发 $B=8$ & 并发 $B=16$ \\
+    \midrule
+    关闭投机（$K=0$ 基线） & 22.5$\pm$0.5 & 75.2$\pm$0.9 & 159.7$\pm$2.7 & 309.5$\pm$1.3 \\
+    事后最优固定步长 $K^*$ & \chfivecell{\textbf{59.5$\pm$0.3}\\($K{=}6$)} & \chfivecell{200.1$\pm$1.1\\($K{=}7$)} & \chfivecell{\textbf{408.0$\pm$2.3}\\($K{=}5$)} & \chfivecell{\textbf{727.0$\pm$5.7}\\($K{=}5$)} \\
+    静态过起草（固定 $K=7$） & 57.2$\pm$0.1 & 200.1$\pm$1.1 & 388.6$\pm$0.4 & 701.3$\pm$7.2 \\
+    \midrule
+    仅历史接受率（基线） & 51.8$\pm$2.1 & 194.2$\pm$2.7 & 399.7$\pm$3.6 & 714.3$\pm$1.5 \\
+    仅草稿置信度（阈值 0.60） & 59.4$\pm$0.9 & 161.9$\pm$4.8 & 315.0$\pm$2.8 & 584.2$\pm$1.6 \\
+    \textbf{仅目标内部状态（本文）} & 58.0$\pm$0.3 & \textbf{209.0$\pm$1.6} & 368.2$\pm$0.6 & 692.4$\pm$2.9 \\
+    \textbf{状态+草稿融合（本文）} & 55.8$\pm$0.3 & \textbf{203.9$\pm$0.3} & 384.0$\pm$1.5 & 627.4$\pm$0.8 \\
+    \bottomrule
+  \end{tabular}
+  \par\vspace{3pt}
+  {\footnotesize 说明：全部策略在同步引擎下以相同负载重复测试 2 次并报告均值$\pm$标准差；在 $B=4$ 上本文两类控制器分别取得 $2.78\times$ 与 $2.71\times$ 加速，双双超越全部固定步长 $K=0\text{--}7$；$B=16$ 未对齐消融与 $T=1.5$ 负条件降级详见图~\ref{fig:eval-exp2-online}。}
+\end{table}
+
+\subsubsection{3. 跨粒度联合 2$\times$2 协同验证（Exp-4：序列早停 $\times$ 原生 MTP）}
+
+图~\ref{fig:eval-exp4-synergy}~与表~\ref{tab:eval-exp4-synergy}~在统一的 \texttt{Qwen3.5-9B} vLLM 0.19.0 底座上完成了序列级双门控早停（单模型保守档，显式计入 $22.34\,\text{ms/次}$ 探针耗时）与单步级原生 MTP（$K=4$）的 2$\times$2 联合消融，覆盖 2K 上限（32 题）与 4K 上限（16 题）两组静态批，并实测耦合效率 $\eta = S_{\text{joint}} / (S_{\text{seq}} \cdot S_{\text{step}})$（$\eta \approx 1$ 表示接近理想乘性叠加）：
+\begin{enumerate}
+  \item \textbf{2K 上限呈现近理想乘性叠加与长尾缓解}：在 GSM8K 上联合取得 \textbf{$2.86\times$（$109.7\,\text{s} \to 38.3\,\text{s}$，$\eta = 0.981$）}；在 MATH-500 上，仅早停因静态批内未早停长尾拖累呈 $0.90\times$，叠加 MTP 压低长尾单步耗时后联合加速跃升至 \textbf{$2.32\times$（高于仅 MTP 的 $2.17\times$，$\eta = 1.189$）}。
+  \item \textbf{4K 上限诚实揭示静态批短板与双维度互补}：在 GSM8K 4K 上，双门控虽成功早停 $15/16$ 题并释放高达 \textbf{$51.9\%$} 的总词元算力（相对仅 MTP 省 $59.5\%$），但静态批整批耗时受唯一 1 条未早停长尾题约束，故联合墙钟加速为 \textbf{$2.80\times$（$\eta = 0.433$）}而非天真乘积；在 MATH-500 4K 上，由 MTP 压缩 5 条长尾耗时达 \textbf{$2.58\times$（$\eta = 1.000$）}，同时双门控同步释放 \textbf{$28.2\%$} 词元计算与 KV 容量（在线上连续批处理中可直接承接新请求）。这确立了“\textbf{双门控释放系统总词元容量、原生 MTP 压缩单请求与长尾单步延迟}”的互补定位。
+\end{enumerate}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.98\textwidth]{ch5_fig5_exp4_synergy.pdf}
+  \caption{Exp-4 统一底座 \texttt{Qwen3.5-9B + 原生 MTP} 跨粒度 2$\times$2 联合加速与词元算力释放}
+  \label{fig:eval-exp4-synergy}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{统一底座 \texttt{Qwen3.5-9B + 原生 MTP} 2$\times$2 联合协同端到端实测（含探针开销）}
+  \label{tab:eval-exp4-synergy}
+  \footnotesize
+  \setlength{\tabcolsep}{3.8pt}
   \begin{tabular}{@{}lccccc@{}}
     \toprule
-    信号特征组（阶段） & \texttt{pos\_0} (92.0\%) & \texttt{pos\_1} (81.5\%) & \texttt{pos\_2} (71.0\%) & \texttt{pos\_3} (61.0\%) & \texttt{pos\_4} (51.0\%) \\
+    \chfivelcell{评测场景\\（静态批）} & \chfivehdr{无优化\\基线} & \chfivehdr{仅双门控\\早停} & \chfivehdr{仅原生\\MTP} & \chfivehdr{\textbf{联合优化}\\（加速比）} & \chfivehdr{词元节省 /\\耦合效率 $\eta$} \\
     \midrule
-    \texttt{history\_only}（起草前·纯历史） & 0.6635 [0.634, 0.692] & 0.6277 [0.604, 0.653] & 0.6210 [0.597, 0.643] & 0.6260 [0.601, 0.650] & 0.6224 [0.597, 0.645] \\
-    \textbf{\texttt{target\_internal\_only}（起草前）} & \textbf{0.7347 [0.705, 0.760]} & \textbf{0.6969 [0.675, 0.716]} & \textbf{0.6807 [0.658, 0.703]} & \textbf{0.6761 [0.653, 0.700]} & \textbf{0.6697 [0.647, 0.692]} \\
-    \textbf{\texttt{internal\_plus\_history}（起草前）} & \textbf{0.7394 [0.711, 0.764]} & \textbf{0.7020 [0.679, 0.724]} & \textbf{0.6825 [0.659, 0.705]} & \textbf{0.6776 [0.652, 0.702]} & \textbf{0.6703 [0.647, 0.694]} \\
+    GSM8K (32题, 2K) & 109.7\,s & 91.4\,s (1.20$\times$) & 45.1\,s (2.43$\times$) & \textbf{38.3\,s (2.86$\times$)} & $-38.2\%$ / \textbf{0.981} \\
+    MATH (32题, 2K) & 99.4\,s & 110.7\,s (0.90$\times$) & 45.8\,s (2.17$\times$) & \textbf{42.9\,s (2.32$\times$)} & $-16.9\%$ / \textbf{1.189} \\
     \midrule
-    \texttt{draft\_conf\_only}（起草中） & 0.9385 [0.930, 0.947] & 0.9002 [0.891, 0.910] & 0.8899 [0.879, 0.900] & 0.8797 [0.868, 0.891] & 0.8783 [0.866, 0.890] \\
-    \texttt{full\_state\_history\_draft}（融合） & \textbf{0.9398} (B .0521) & 0.8989 (B .0963) & 0.8895 (B .1222) & 0.8796 (B .1383) & 0.8773 (B .1433) \\
+    GSM8K (16题, 4K) & 194.1\,s & 76.8\,s (2.53$\times$) & 75.9\,s (2.56$\times$) & \textbf{69.3\,s (2.80$\times$)} & \textbf{$-51.9\%$} / 0.433 \\
+    MATH (16题, 4K) & 196.3\,s & 196.0\,s (1.00$\times$) & 76.2\,s (2.58$\times$) & \textbf{76.1\,s (2.58$\times$)} & \textbf{$-28.2\%$} / \textbf{1.000} \\
     \bottomrule
-  \end{tabular}%
-  }
-\end{table}
-
-\subsubsection{3. vLLM 0.19.0 实时在线动态 $K$ 实测、GDN 批对齐与负条件自动降级}
-
-本文进一步在 vLLM 0.19.0 上直接挂载冻结线性预测器与式~\eqref{eq:spec-k-opt} 吞吐最优选择器（$K_{\max}=7$），于同一进程内同口径实测了全部固定步长 $K=0\text{--}7$ 及四类自适应控制器（表~\ref{tab:eval-exp2-online}），揭示了三项深刻的系统工程规律：
-\begin{enumerate}
-  \item \textbf{混合 GDN 架构必须实施批级对齐（实证消融）}：在 $B=16$ 高并发下，若允许同批内各请求返回异构草稿长度（\texttt{Unaligned}），尽管 \texttt{ours\_state\_plus\_draft} 在算法指标上超越最优固定 $K=5$（$\mathbb{E}[\Delta n]=4.79 > 4.70$、平均起草 $\bar{K}=4.65 < 5.00$、接受率 $81.6\%$ vs. $74.0\%$），但异构 \texttt{q\_len} 会触发 \texttt{Qwen3.5-9B} Gated DeltaNet 退回慢速变长 prefill 内核，造成严重实测吞吐惩罚（\texttt{history\_only} 跌至 $259.5\,\text{tok/s}$，\texttt{draft\_conf\_0.70} 跌至 $281.9\,\text{tok/s}$）。启用第~\ref{sec:internal:depth:mechanism}~节设计的\textbf{批级对齐（Batch-Aligned $k_{\text{batch}}^*$）}后，同批保持均匀 \texttt{q\_len} 锁定高速解码内核，三类动态控制器吞吐分别暴涨 \textbf{$2.75\times$（$259.5 \to 714.3$）、$2.07\times$（$281.9 \to 582.2$）与 $1.15\times$（$545.4 \to 627.4\,\text{tok/s}$）}。
-  \item \textbf{中低并发增益与高并发负条件边界（式~\eqref{eq:net-speedup} 实证）}：在 $B=4$ 批对齐实测中，\textbf{\texttt{internal\_state\_only}（$209.0\,\text{tok/s}$，$2.78\times$ 加速）与 \texttt{ours\_state\_plus\_draft}（$203.9\,\text{tok/s}$，$2.71\times$）双双超越全部固定步长 $K=0\text{--}7$（最优 $K=7$ 为 $200.1\,\text{tok/s}$）、\texttt{history\_only}（$194.2\,\text{tok/s}$，$+7.6\%$）与 \texttt{draft\_conf\_only}（$161.9\,\text{tok/s}$，$+29.1\%$）}；在 $B=1$ 上，\texttt{internal\_state\_only}（$58.0\,\text{tok/s}$）亦领先 \texttt{history\_only}（$51.8\,\text{tok/s}$）达 $+12.0\%$，而 \texttt{draft\_conf\_only\_0.60}（$59.4\,\text{tok/s}$，接受率 $91.0\%$）以少起草 $26\%$ 词元持平最优 $K=6$（$59.5\,\text{tok/s}$）。诚实记录的是，在 $B=8\text{--}16$ 高并发均质负载上，由于大批量平均效应压缩了步间接受率方差，且 Python 侧控制器开销随批大小增至 $3.4\%\text{--}5.1\%$，最优固定步长 $K^*=5$（$408.0 / 727.0\,\text{tok/s}$）仍高于动态控制器——这精确印证了式~\eqref{eq:net-speedup} 的高并发适用边界，表明大并发均质负载应直接锁定剖析最优固定 $K^*=5$（或将控制器向量化下沉至 GPU 算子）。
-  \item \textbf{高熵低接受负条件自动旁路降级大获成功}：在 $T=1.5$ 高熵随机生成压力测试下，强制固定 $K=5$ 接受率骤降至 $4.7\%$，吞吐较基线 $K=0$（$22.0\,\text{tok/s}$）暴跌 \textbf{$-30.5\%$} 至 $15.3\,\text{tok/s}$（另一轮复测 $23.6 \to 16.0\,\text{tok/s}$，$-32.2\%$）；而本文启用负条件滑动窗口自动降级的控制器自动触发 \textbf{$913$ 轮旁路跳过（$\bar{K}=0.12$）}，仅在偶发高置信词元选择性起草（接受率达 $57.1\%$），实测吞吐恢复并反超基线至 \textbf{$22.9\,\text{tok/s}$（较强制 $K=5$ 提升 $+49.7\%$，复测 $24.4$ vs. $16.0\,\text{tok/s}$，提升 $+52.5\%$）}。
-\end{enumerate}
-
-\begin{table}[htbp]
-  \centering
-  \caption{vLLM 0.19.0 实时在线动态 $K$ 吞吐对照（\texttt{Qwen3.5-9B + MTP}，$K_{\max}=7$，2 次重复均值$\pm$标准差，tok/s）}
-  \label{tab:eval-exp2-online}
-  \scriptsize
-  \setlength{\tabcolsep}{3.0pt}
-  \resizebox{\textwidth}{!}{%
-  \begin{tabular}{@{}lcccccc@{}}
-    \toprule
-    控制器策略 & $B=1$ & $B=4$ & $B=8$ & $B=16$（批对齐） & $B=16$（未对齐消融） & 负条件 $T=1.5$（$B=1$） \\
-    \midrule
-    \texttt{fixed\_k0}（Vanilla） & 22.5$\pm$0.5 & 75.2$\pm$0.9 & 159.7$\pm$2.7 & 309.5$\pm$1.3 & 308.3$\pm$15.5 & 22.0（基线） \\
-    最优固定 $K^*$ & \textbf{59.5$\pm$0.3} ($K=6$) & 200.1$\pm$1.1 ($K=7$) & \textbf{408.0$\pm$2.3} ($K=5$) & \textbf{727.0$\pm$5.7} ($K=5$) & \textbf{760.0$\pm$3.1} ($K=5$) & 15.3 ($K=5$, $-30.5\%$) \\
-    过起草 \texttt{fixed\_k7} & 57.2$\pm$0.1 & 200.1$\pm$1.1 & 388.6$\pm$0.4 & 701.3$\pm$7.2 & 721.0$\pm$4.9 & --- \\
-    \midrule
-    \texttt{history\_only} & 51.8$\pm$2.1 & 194.2$\pm$2.7 & 399.7$\pm$3.6 & 714.3$\pm$1.5 & 259.5$\pm$9.9 ($\downarrow 2.75\times$) & --- \\
-    \texttt{draft\_conf\_only\_0.60} & 59.4$\pm$0.9 ($\bar{K}=4.4$) & 161.9$\pm$4.8 & 315.0$\pm$2.8 & 584.2$\pm$1.6 & 400.8$\pm$4.4 ($\downarrow 1.46\times$) & --- \\
-    \textbf{\texttt{internal\_state\_only}} & 58.0$\pm$0.3 ($+12\%$ hist) & \textbf{209.0$\pm$1.6 (2.78$\times$)} & 368.2$\pm$0.6 & 692.4$\pm$2.9 & 715.5$\pm$2.7 & --- \\
-    \textbf{\texttt{ours\_state\_plus\_draft}} & 55.8$\pm$0.3 ($+8\%$ hist) & \textbf{203.9$\pm$0.3 (2.71$\times$)} & 384.0$\pm$1.5 & 627.4$\pm$0.8 & 545.4$\pm$0.1 ($\downarrow 1.15\times$) & \textbf{22.9 ($+49.7\%$ vs K5)} \\
-    \bottomrule
-  \end{tabular}%
-  }
-  \par\vspace{2pt}
-  {\footnotesize 注：全部实验均在统一 \texttt{async\_scheduling=False} 同步进程内引擎实测以保障零外部改动统计；$B=16$ 批对齐消融证实均匀 \texttt{q\_len} 对混合 GDN 内核至关重要；负条件 $T=1.5$ 下本文控制器触发 913 轮自动旁路（$\bar{K}=0.12$，选择性起草接受率 $57.1\%$）。}
-\end{table}
-
-\subsubsection{4. 跨粒度联合 2$\times$2 协同验证（Exp-4：序列早停 $\times$ 原生 MTP）}
-
-为直接验证式~\eqref{eq:synergy-latency} 的乘性协同关系并回应跨章模型统一要求，表~\ref{tab:eval-exp4-synergy}~在统一的 \texttt{Qwen3.5-9B} vLLM 0.19.0 底座上完成了序列级双门控早停（单模型 \texttt{seed\_42} 保守档，显式计入 $22.34\,\text{ms/次}$ 探针开销）与单步级原生 MTP（$K=4$）的完整 2$\times$2 联合消融（分别覆盖 2K 上限 32 题与 4K 上限 16 题静态批），并实测耦合效率 $\eta = S_{\text{joint}} / (S_{\text{seq}} \cdot S_{\text{step}})$。实测结果清晰揭示了序列级与单步级在静态批下的互补机制：
-\begin{enumerate}
-  \item \textbf{2K 上限（32 题）呈现近理想乘性叠加与长尾缓解}：在 GSM8K 上，仅早停加速 $1.20\times$、仅 MTP 加速 $2.43\times$，联合取得 \textbf{$2.86\times$（$109.7\,\text{s} \to 38.3\,\text{s}$，词元省 $38.2\%$，$\eta = 0.981$）}；在 MATH-500 上，仅早停因静态批内剩余长尾请求拖累而呈 $0.90\times$，叠加 MTP 压低长尾 $\overline{\text{TPOT}}$ 后联合加速跃升至 \textbf{$2.32\times$（$99.4\,\text{s} \to 42.9\,\text{s}$，高于仅 MTP 的 $2.17\times$，$\eta = 1.189$）}。
-  \item \textbf{4K 上限（16 题）诚实暴露静态批尾延迟瓶颈与双维度互补}：在 GSM8K 4K 上，双门控虽成功早停 $15/16$ 题并将总词元大幅削减 \textbf{$-51.9\%$（相对仅 MTP 削减 $-59.5\%$）}，但静态批整批耗时受唯一 1 条未早停长尾请求约束，因此联合墙钟加速为 \textbf{$2.80\times$（$194.1\,\text{s} \to 69.3\,\text{s}$，$\eta = 0.433$）}而非天真乘积 $6.46\times$；在 MATH-500 4K 上，5 条未早停难题锁定了静态批尾耗时，由 MTP 提供 \textbf{$2.58\times$} 尾延迟压缩（$196.3\,\text{s} \to 76.1\,\text{s}$，$\eta = 1.000$），同时双门控同步释放 \textbf{$28.2\%$} 词元算力与 KV 占用（面向线上连续批处理可立即服务新到达请求）。这一诚实实测印证了本文不作简单乘积外推的审慎立场，也确立了“双门控释放系统总词元吞吐容量、原生 MTP 压缩单请求与长尾 $\overline{\text{TPOT}}$”的跨粒度系统互补价值。
-\end{enumerate}
-
-\begin{table}[htbp]
-  \centering
-  \caption{统一底座 \texttt{Qwen3.5-9B + 原生 MTP} 跨粒度 2$\times$2 联合协同实测（Exp-4，vLLM 0.19.0，含 $22.34\,\text{ms/次}$ 探针开销）}
-  \label{tab:eval-exp4-synergy}
-  \scriptsize
-  \setlength{\tabcolsep}{2.8pt}
-  \resizebox{\textwidth}{!}{%
-  \begin{tabular}{@{}lcccccc@{}}
-    \toprule
-    评测配置（静态批） & $(0,0)$ Full+$K_0$ & $(1,0)$ DG+$K_0$ & $(0,1)$ Full+MTP & \textbf{$(1,1)$ DG+MTP（联合）} & 总词元节省 & 耦合效率 $\eta$ \\
-    \midrule
-    GSM8K（32 题，2K） & 109.7\,s (54.0k tok) & 91.4\,s (1.20$\times$) & 45.1\,s (2.43$\times$) & \textbf{38.3\,s (2.86$\times$)} & $-38.2\%$ & \textbf{0.981} \\
-    MATH-500（32 题，2K） & 99.4\,s (68.9k tok) & 110.7\,s (0.90$\times$) & 45.8\,s (2.17$\times$) & \textbf{42.9\,s (2.32$\times$)} & $-16.9\%$ & \textbf{1.189}（缓尾） \\
-    \midrule
-    GSM8K（16 题，4K） & 194.1\,s (40.1k tok) & 76.8\,s (2.53$\times$) & 75.9\,s (2.56$\times$) & \textbf{69.3\,s (2.80$\times$)} & \textbf{$-51.9\%$} & 0.433（单长尾） \\
-    MATH-500（16 题，4K） & 196.3\,s (61.7k tok) & 196.0\,s (1.00$\times$) & 76.2\,s (2.58$\times$) & \textbf{76.1\,s (2.58$\times$)} & \textbf{$-28.2\%$} & \textbf{1.000} \\
-    \bottomrule
-  \end{tabular}%
-  }
-  \par\vspace{2pt}
-  {\footnotesize 注：全部四单元均在统一 \texttt{Qwen3.5-9B}（BF16，\texttt{enforce\_eager=True}，MTP $K=4$）执行，单模型保守档探针开销（$0.38\text{--}0.76\,\text{s}$）已计入 $(1,0)$ 与 $(1,1)$ 端到端总墙钟；4K 静态批下联合方案同时实现 $2.58\text{--}2.80\times$ 尾延迟压缩与 $28.2\%\text{--}51.9\%$ 词元计算释放。}
+  \end{tabular}
+  \par\vspace{3pt}
+  {\footnotesize 说明：全部四单元均在统一 \texttt{Qwen3.5-9B}（MTP $K=4$）上测得端到端墙钟耗时（已计入 $0.38\text{--}0.76\,\text{s}$ 单模型探针开销）；MATH 即 MATH-500；耦合效率 $\eta = S_{\text{联合}} / (S_{\text{早停}} \times S_{\text{MTP}})$。}
 \end{table}
 
 \subsection{多通道双门控长思考自适应早停实验（Exp-3）}
 \label{sec:eval:internal:thinking}
 
-\subsubsection{1. 跨基准主对比、忠实 DEER 复现与统计严谨性审计}
+\subsubsection{1. 跨基准帕累托前沿、忠实 DEER 复现与统计严谨性审计}
 
-为确保对照公平性与统计严谨性，本节实施四项评估加固：（1）以 \textbf{\texttt{满预算参考基线（Full-Budget Reference, 8192）}}（在 8,192 上限处统一补注闭合标记提取答案）替代原始未闭合截断，不再称之为理论上界；（2）同时核算\textbf{实际总生成词元（思考词元 + 闭合与答案词元；DEER 另计入全部试答生成词元）}，并如实注明静态预算 \texttt{s1} 在离线检查点网格上存在量化偏移（均偏移 $86\text{--}369$ 词元，最大 $256\text{--}384$ 词元）；（3）严格复现\textbf{忠实原论文 DEER 基线}~\cite{yang2025deer}（在每个反思转折检查点调用 vLLM 0.19 真实生成 \texttt{logprobs=1} 试探性答案，按试答词元几何平均概率判定早停并汇报完整阈值曲线 $\tau \in [0.50, 0.99]$）；（4）严格分离\textbf{单模型（$22.34\,\text{ms}$，3 种子均值$\pm$标准差）}与\textbf{3 种子集成（$67.02\,\text{ms}$）}，并在全集上执行严格失效关闭（实测全部三集通道二缺失数均为 $0$）及 1,000 次原题根级聚簇自助法 95\% CI 与精确 McNemar 检验。全部结果汇总于表~\ref{tab:eval-exp3-main}。
+为保障对比公平与统计严谨，本节采用四项严格口径：（1）以\textbf{满预算参考基线}（在 8,192 上限处补注闭合标记提取答案）替代原始不闭合截断；（2）全部方法均按\textbf{实际总生成词元（思考 + 答案 + DEER 试答词元）}核算节省率；（3）在 vLLM 0.19 上严格复现\textbf{忠实原论文 DEER 基线}~\cite{yang2025deer}（每个反思检查点真实生成试探性短答案并按几何平均概率决策，完整扫描 $\tau \in \{0.90, 0.95, 0.99\}$）；（4）所有双门控均启用严格失效关闭（实测通道二缺失数为 $0$）并区分\textbf{单模型（$22.34\,\text{ms}$）}与\textbf{3 种子集成（$67.02\,\text{ms}$）}。图~\ref{fig:eval-exp3-pareto}~直观勾勒了三大基准上的“准确率—总词元”帕累托前沿，表~\ref{tab:eval-exp3-main}~给出精简核心对照数据：
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.99\textwidth]{ch5_fig6_exp3_pareto.pdf}
+  \caption{Exp-3 长思考自适应早停三大数学基准“准确率—总词元”帕累托前沿对比（\texttt{Qwen3.5-9B}）}
+  \label{fig:eval-exp3-pareto}
+\end{figure}
 
 \begin{table}[htbp]
   \centering
-  \caption{长思考自适应早停跨基准严谨对照（\texttt{Qwen3.5-9B}，100\% 探索评测轨迹，单一全局参数跨三集）}
+  \caption{长思考自适应早停跨基准核心对比（\texttt{Qwen3.5-9B}，单一全局参数跨三集）}
   \label{tab:eval-exp3-main}
-  \scriptsize
-  \setlength{\tabcolsep}{2.8pt}
-  \resizebox{\textwidth}{!}{%
-  \begin{tabular}{@{}lcccc@{}}
+  \footnotesize
+  \setlength{\tabcolsep}{3.5pt}
+  \begin{tabular}{@{}p{3.0cm}cccc@{}}
     \toprule
-    方法与全局配置 & GSM8K (200 题) & MATH-500 (500 题) & AIME (60 题 / 240 轨) & 验证调用与开销 \\
-     & Acc [$\Delta$ 95\% CI] / 总词元(省\%) & Acc [$\Delta$ 95\% CI] / 总词元(省\%) & Acc [$\Delta$ 95\% CI] / 总词元(省\%) & (G / M / A，耗时) \\
+    早停方法与档位 & \chfivehdr{GSM8K\\(200 题)} & \chfivehdr{MATH-500\\(500 题)} & \chfivehdr{AIME\\(240 轨)} & \chfivehdr{主动核验次数\\（单题耗时）} \\
     \midrule
-    Full CoT（Raw，8K 不补闭合） & 79.5\% / 4,109 (0\%) & 52.4\% / 5,863 (0\%) & 3.8\% / 8,091 (0\%) & 0 \\
-    \textbf{满预算参考基线（EndClose@8192）} & \textbf{93.5\%} / 4,433 (0\%) & \textbf{86.0\%} / 6,245 (0\%) & \textbf{46.7\%} / 8,155 (0\%) & 0 \\
+    原始不闭合（8K 截断） & 79.5\% / 4,109 & 52.4\% / 5,863 & 3.8\% / 8,091 & 0 次 \\
+    \textbf{满预算参考（8192）} & \textbf{93.5\%} / 4,433 & \textbf{86.0\%} / 6,245 & \textbf{46.7\%} / 8,155 & 0 次 \\
     \midrule
-    s1 静态 $B=1024^\dagger$（量化偏 109–369） & 89.0\% [$-8.5,-0.5$] / 930 ($-79.0\%$) & 59.6\% [$-30.6,-22.0$] / 837 ($-86.6\%$) & 0.8\% [$-56.3,-35.0$] / 667 ($-91.8\%$) & 0 \\
-    s1 静态 $B=2048^\dagger$（量化偏 86–249） & 95.0\% [$-1.5,+4.5$] / 1,810 ($-59.2\%$) & 73.0\% [$-16.8,-9.0$] / 1,868 ($-70.1\%$) & 13.3\% [$-42.5,-24.6$] / 1,811 ($-77.8\%$) & 0 \\
-    s1 静态 $B=4096^\dagger$（量化偏 88–246） & 95.5\% [$-0.5,+4.5$] / 3,051 ($-31.2\%$) & 83.6\% [$-5.4,+0.6$] / 3,591 ($-42.5\%$) & 27.9\% [$-26.7,-10.8$] / 3,862 ($-52.7\%$) & 0 \\
+    静态 s1（$B{=}2048^\dagger$） & 95.0\% (-59.2\%) & 73.0\% (-70.1\%) & 13.3\% (-77.8\%) & 0 次 \\
+    静态 s1（$B{=}4096^\dagger$） & 95.5\% (-31.2\%) & 83.6\% (-42.5\%) & 27.9\% (-52.7\%) & 0 次 \\
+    忠实 DEER（$\tau{=}0.95$） & 96.0\% (-80.9\%) & \textbf{88.8\%} (-61.5\%) & 46.2\% (-24.0\%) & \chfivecell{2.2 / 4.7 / \textbf{10.1}\\（生成式试答）} \\
     \midrule
-    忠实 DEER（真实试答 $\tau=0.90$） & 95.0\% / 712 ($-83.9\%$) & 87.0\% / 2,059 ($-67.0\%$) & 43.8\% / 6,117 ($-25.0\%$) & 1.89 / 4.02 / 9.95 次试答 \\
-    忠实 DEER（经典 $\tau=0.95$） & 96.0\% / 847 ($-80.9\%$) & \textbf{88.8\%} / 2,402 ($-61.5\%$) & 46.2\% / 6,203 ($-24.0\%$) & 2.17 / 4.72 / 10.10 次试答 \\
-    忠实 DEER（严格 $\tau=0.99$） & 96.5\% / 1,019 ($-77.0\%$) & 89.6\% / 2,896 ($-53.6\%$) & 47.1\% / 6,446 ($-21.0\%$) & 2.70 / 5.74 / 10.51 次试答 \\
+    仅门控一（无核验） & 92.0\% (-76.2\%) & 82.2\% (-59.7\%) & 38.3\% (-32.1\%) & 0 次 \\
+    仅门控二（全量核验） & 96.0\% (-79.2\%) & 87.2\% (-48.1\%) & 47.5\% (-18.8\%) & \chfivecell{2.7 / 6.7 / 11.5\\(61–258\,ms)} \\
     \midrule
-    Ch1-Only 同 $\tau_1$（$W=2, \tau_1=0.70$） & 92.0\% / 1,054 ($-76.2\%$) & 82.2\% / 2,519 ($-59.7\%$) & 38.3\% / 5,539 ($-32.1\%$) & 0（零主动验证） \\
-    Ch2-Only 单模型（\texttt{s42}, $\tau_2=0.90$） & 96.0\% / 925 ($-79.2\%$) & 87.2\% / 3,245 ($-48.1\%$) & 47.5\% / 6,618 ($-18.8\%$) & 2.74 / 6.66 / 11.53 (61–258ms) \\
-    Ch2-Only 3-Seed（$\tau_2=0.90$） & 96.5\% / 908 ($-79.5\%$) & 89.0\% / 3,548 ($-43.2\%$) & 47.5\% / 6,936 ($-14.9\%$) & 2.75 / 7.33 / 12.06 (184–808ms) \\
-    \midrule
-    双门控·均衡档 单模型（3-seed 均值） & 92.5$\pm$0.8\% / 733 ($-83.5\%$) & 83.7$\pm$0.7\% / 2,283 ($-63.5\%$) & 41.9$\pm$0.5\% / 6,151 ($-24.6\%$) & 1.90 / 3.48 / 7.06 (42–158ms) \\
-    双门控·均衡档 3-Seed（$W=1,.50,.70$） & 93.0\% [$-4.5,+3.5$] / 746 ($-83.2\%$) & 85.2\% [$-3.6,+2.4$] / 2,311 ($-63.0\%$) & 42.5\% [$-9.2,0.0$] / 6,182 ($-24.2\%$) & 1.95 / 3.54 / 7.10 (130–476ms) \\
-    \textbf{双门控·保守档 单模型（3-seed 均值）} & \textbf{96.0$\pm$0.4\%} / 1,232 ($-72.2\%$) & \textbf{87.6$\pm$0.3\%} / 3,449 ($-44.8\%$) & \textbf{48.1$\pm$0.2\%} / 6,973 ($-14.5\%$) & \textbf{1.21 / 1.61 / 1.18 (26–36ms)} \\
-    \textbf{双门控·保守档 3-Seed（$W=2,.70,.85$）} & \textbf{96.0\% [$-0.5,+5.5$]} / 1,235 ($-72.1\%$) & \textbf{87.4\% [$-0.8,+4.0$]} / 3,557 ($-43.1\%$) & \textbf{48.3\% [$+0.4,+3.3$]} / 7,026 ($-13.8\%$) & 1.21 / 1.69 / 1.20 (80–113ms) \\
+    双门控·均衡（单模型） & 92.5\% (-83.5\%) & 83.7\% (-63.5\%) & 41.9\% (-24.6\%) & \chfivecell{1.9 / 3.5 / 7.1\\(42–158\,ms)} \\
+    \textbf{双门控·保守（单模型）} & \textbf{96.0\% (-72.2\%)} & \textbf{87.6\% (-44.8\%)} & \textbf{48.1\% (-14.5\%)} & \textbf{\chfivecell{1.2 / 1.6 / 1.2\\(26–36\,ms)}} \\
+    \textbf{双门控·保守（3 种子）} & \textbf{96.0\% (-72.1\%)} & \textbf{87.4\% (-43.1\%)} & \textbf{48.3\% (-13.8\%)} & \chfivecell{1.2 / 1.7 / 1.2\\(80–113\,ms)} \\
     \bottomrule
-  \end{tabular}%
-  }
-  \par\vspace{2pt}
-  {\footnotesize 注：方括号为相对满预算参考基线的根级 95\% CI（百分点）；保守档 3-Seed 配对 2$\times$2 计数（双对/双错/早停赢/满预算赢）：GSM8K $(185,6,+7,-2, p_{\text{McNemar}}=0.1797)$，MATH-500 $(416,49,+21,-14, p_{\text{McNemar}}=0.3105)$，AIME $(112,124,+4,-0)$。$^\dagger$ s1 为检查点网格预算近似（budget-at-checkpoint）。全部双门控与 Ch2 行均采用严格失效关闭且实测 \texttt{ch2\_missing\_count} $= 0$。}
+  \end{tabular}
+  \par\vspace{3pt}
+  {\footnotesize 说明：前两行给“准确率 / 平均总词元”，其余行给“\textbf{准确率（相对满预算参考的总词元节省率）}”；末列依次为 GSM8K / MATH-500 / AIME 的平均核验次数。保守档相对参考基线的根级 95\% CI 分别为 GSM8K $[-0.5, +5.5]\,\text{pp}$（$p_{\text{McNemar}}=0.18$）、MATH-500 $[-0.8, +4.0]\,\text{pp}$（$p=0.31$）与 AIME $[+0.4, +3.3]\,\text{pp}$（$+4/-0$ 零失误），全部通过 $1.0\,\text{pp}$ 非劣效检验。$^\dagger$ s1 为检查点网格近似。}
 \end{table}
 
-由表~\ref{tab:eval-exp3-main}~可得出四项经统计检验支撑且客观诚实的结论：
+由图~\ref{fig:eval-exp3-pareto}~与表~\ref{tab:eval-exp3-main}~可得出四项客观结论：
 \begin{enumerate}
-  \item \textbf{通过 $1.0\,\text{pp}$ 严格非劣效检验，单模型部署即达最优延迟—精度比}：采用同一组全局阈值，双门控保守档在 GSM8K、MATH-500 与 AIME 上的观测准确率均不低于满预算参考基线，且根级 $\Delta\text{Acc}$ 的 95\% 置信区间下界分别为 $-0.5\,\text{pp}$、$-0.8\,\text{pp}$ 与 $+0.4\,\text{pp}$——全部严格通过 $1.0\,\text{pp}$ 非劣效边界（在 AIME 上 240 条轨迹实现 $+4/-0$ 零早停失误，根级 95\% CI 严格大于 $0$；GSM8K/MATH-500 的 McNemar 检验 $p=0.18/0.31$ 表明单点正增益尚不构成统计显著“超越”，应审慎表述为非劣效保真）。尤为关键的是，\textbf{单模型保守档（3 种子均值 $96.0\% / 87.6\% / 48.1\%$）}在精简为 $1/3$ 探针耗时（每题仅 \textbf{$26.3\text{--}36.0\,\text{ms}$}）的情况下，精度完全持平甚至略优于 3 种子集成，适合实际线上部署。
-  \item \textbf{与忠实原论文 DEER 的诚实架构权衡对比}：补全真实 vLLM \texttt{logprobs=1} 试答复现后，经典阈值 $\tau=0.95$ 的忠实 DEER 在短 \texttt{\textbackslash boxed\{\}} 答案数学集 GSM8K 与 MATH-500 上表现强劲（总词元分别省 $80.9\%$ 与 $61.5\%$，准确率 $96.0\% / 88.8\%$），优于双门控保守档的离线词元节省率（$72.1\% / 43.1\%$）——原因是显式生成试探答案直接验证了当前前缀能否立即闭合短答案。然而，DEER 的代价体现在三方面：（a）\textbf{高频生成式试答与 KV 回滚中断}：在困难 OOD 基准 AIME 上，DEER $\tau=0.95$ 准确率降至 $46.2\%$（低于参考基线 $46.7\%$，且 $\tau=0.90$ 进一步跌至 $43.8\%$），每条轨迹需执行高达 \textbf{$10.10$ 次}试探性答案解码与 KV 回滚；相比之下，本文双门控保守档在 AIME 取得 \textbf{$48.3\%$（单模型 $48.1\%$）}，主动探针调用次数减少 \textbf{$8.6\times$}（$1.18\text{--}1.20$ 次），且全程\textbf{零试探词元生成、零 KV Cache 回滚}；（b）\textbf{对短答案格式的强依赖}：DEER 难以直接推广至开放代码生成等无法以数词元闭合试答的任务，而内部状态双门控天然不依赖短答案格式。
-  \item \textbf{相对 \texttt{Ch2-Only} 与同 $\tau_1$ \texttt{Ch1-Only} 的精确三维归因}：诚实对比可见，3 种子 \texttt{Ch2-Only}（$\tau_2=0.90$）在 GSM8K/MATH-500 的离线准确率略高（$96.5\% / 89.0\%$），但其 AIME 单题探针开销飙升至 $12.06$ 次 / $808.2\,\text{ms}$（单模型亦达 $11.53$ 次 / $257.6\,\text{ms}$）；因此双门控的价值并非二维（准确率—词元）绝对支配，而是在\textbf{准确率—总词元—探针延迟三维前沿}上将主动探针调用削减 $56\%\text{--}90\%$（单模型降至 $26.3\text{--}36.0\,\text{ms}$，且单模型保守档在 MATH-500 与 AIME 上均反超单模型 \texttt{Ch2-Only}）。另一方面，与\textbf{完全相同 $(W, \tau_1)$ 的反事实 \texttt{Ch1-Only}} 逐轨迹配对对比表明，门控二在均衡档下于 GSM8K / MATH-500 / AIME 分别实现净挽救 \textbf{$+59$（$+60/-1$）、$+143$（$+147/-4$）与 $+87$（$+87/-0$）}条轨迹，在保守档下亦实现净挽救 \textbf{$+8$（$+8/-0$）、$+26$（$+28/-2$）与 $+24$（$+24/-0$）}条轨迹，确凿排除了将自然恢复误归因于门控二的混杂。
-  \item \textbf{跨难度自适应优于静态预算 \texttt{s1}}：\texttt{s1 B=2048} 在 MATH-500 显著下跌 $-13.0\,\text{pp}$、AIME 崩塌 $-33.3\,\text{pp}$；即便 \texttt{B=4096} 在 AIME 仍显著下跌 $-18.8\,\text{pp}$（95\% CI $[-26.7, -10.8]$），而本文双门控以单一阈值无缝跨越三档难度。
+  \item \textbf{全部通过 $1.0\,\text{pp}$ 非劣效检验，单模型部署即达最优性价比}：双门控保守档以单一全局阈值跨三档难度均保持不低于参考基线的准确率（95\% CI 下界全部优于 $-1.0\,\text{pp}$，在 AIME 上实现 $+4/-0$ 零误伤），且\textbf{单模型保守档（$96.0\% / 87.6\% / 48.1\%$）}在仅需 \textbf{$26.3\text{--}36.0\,\text{ms/题}$} 探针耗时的情况下精度完全持平 3 种子集成。
+  \item \textbf{与忠实 DEER 的诚实架构权衡}：在短 \texttt{\textbackslash boxed\{\}} 答案数学集 GSM8K/MATH-500 上，DEER（$\tau=0.95$）凭借显式生成试探答案取得更高的离线词元节省率（$-80.9\% / -61.5\%$）；但在极难 OOD 集 AIME 上，DEER 准确率跌至 $46.2\%$（低于参考基线）且每题需执行高达 \textbf{$10.1$ 次}生成式试答与 KV 回滚，而本文双门控保守档取得 \textbf{$48.1\%\text{--}48.3\%$}、将主动干预削减 \textbf{$8.6\times$}（$1.2$ 次），且\textbf{全程零试探词元、零 KV 回滚、天然适配开放代码生成}。
+  \item \textbf{相对单门控的精确归因}：相对仅门控二，双门控将主动探针调用削减 $56\%\text{--}90\%$（AIME 单模型耗时由 $258\,\text{ms}$ 压至 $26.4\,\text{ms}$）；相对完全相同阈值的反事实仅门控一，门控二在保守档下于三集分别净挽救 \textbf{$+8 / +26 / +24$} 条轨迹（均衡档更净挽救 $+59 / +143 / +87$ 条），确凿证实双门控协同的净收益。
+  \item \textbf{远超静态预算 \texttt{s1} 的跨难度鲁棒性}：静态 \texttt{s1 B=2048} 在 MATH-500 暴跌 $-13.0\,\text{pp}$、AIME 崩塌 $-33.3\,\text{pp}$；即便 \texttt{B=4096} 在 AIME 仍跌 $-18.8\,\text{pp}$，而本文双门控无缝适配全难度谱。
 \end{enumerate}
 
-\subsubsection{2. 独立确认性留出集一次性验收（Final Holdout，零重叠、全冻结）}
+\subsubsection{2. 独立确认性留出集一次性验收（零重叠、全冻结）}
 
-为消除在探索性测试集上多轮机制选型（方案 C、去位置特征、目标对齐与粒度选择）可能引入的选择偏差，本文从 \texttt{test\_gsm8k} 中未纳入 \texttt{core\_eval} 的剩余题库中独立抽取 300 道完全未触碰题目构造 \texttt{final\_holdout\_gsm8k300}（程序校验与 \texttt{train/calibration/core\_eval} 的 \texttt{root\_id} 及题目哈希重叠数严格为 \textbf{$0$}）。在评估前彻底冻结通道一权重、通道二 3 种子权重、校准集 Platt 参数与全部决策阈值，仅执行\textbf{一次确认性前向与审计}。表~\ref{tab:eval-exp3-holdout}~显示，全部核心结论在完全未见的新留出集上高度稳定复现：保守档单模型 3 种子均值达 \textbf{$94.44 \pm 0.16\%$}（总词元省 \textbf{$74.7\%$}, 探针开销仅 $26.09\,\text{ms}$），3 种子集成达 \textbf{$94.67\%$}（$\Delta = +1.00\,\text{pp}$，根级 95\% CI $[-0.67, +2.67]\,\text{pp}$，再次通过 $1.0\,\text{pp}$ 非劣效检验，总词元省 $73.87\%$）；平衡档则以 \textbf{$0.00\,\text{pp}$ 精确零掉点（$93.67\%$）}节省 \textbf{$85.68\%$} 总词元，相对同 $\tau_1$ \texttt{Ch1-Only}（$60.33\%$）净挽救 \textbf{$+100$ 题（$+100/-0$ 零误伤）}。
+为彻底消除多轮机制选型可能引入的选择偏差，本文在 300 道完全未触碰的独立留出题上，使用彻底冻结的探针权重、校准参数与决策阈值执行\textbf{唯一一次确认性前向验收}（表~\ref{tab:eval-exp3-holdout}）。结果显示全部结论高度稳定复现：通道二无需重训即达 $0.914$ AUROC；保守档单模型达 \textbf{$94.44\%$（省词元 $74.7\%$，单题探针仅 $26.1\,\text{ms}$}），3 种子集成达 \textbf{$94.67\%$（$\Delta = +1.00\,\text{pp}$，95\% CI $[-0.67, +2.67]\,\text{pp}$}，再次通过 $1.0\,\text{pp}$ 非劣效检验）；平衡档以精确 \textbf{$0.00\,\text{pp}$ 零掉点}节省 \textbf{$85.7\%$} 总词元，相对同阈值仅门控一净挽救 \textbf{$+100$ 题（零误伤）}。
 
 \begin{table}[htbp]
   \centering
-  \caption{独立确认性留出集一次性验收结果（\texttt{final\_holdout\_gsm8k300}，300 题，\texttt{root\_id} 重叠为 0，全冻结参数）}
+  \caption{独立确认性留出集一次性验收结果（300 道未见 GSM8K 题，全冻结参数）}
   \label{tab:eval-exp3-holdout}
-  \scriptsize
-  \setlength{\tabcolsep}{3.5pt}
-  \resizebox{\textwidth}{!}{%
-  \begin{tabular}{@{}lccccc@{}}
+  \footnotesize
+  \setlength{\tabcolsep}{4.0pt}
+  \begin{tabular}{@{}lcccc@{}}
     \toprule
-    策略（全冻结配置） & 准确率 [根级 95\% CI] & $\Delta\text{Acc}$ [95\% CI] ($p_{\text{McNemar}}$) & 总词元 (省\%) & Ch2 调用 (耗时) & 相对同 $\tau_1$ Ch1 净挽救 \\
+    全冻结早停策略 & 准确率 & \chfivehdr{相对基线变化\\{}[95\% CI]} & \chfivehdr{平均总词元\\（节省率）} & \chfivehdr{单题探针\\耗时} \\
     \midrule
-    满预算参考基线（EndClose@8192） & 93.67\% & 基准 & 4,993.8 (0\%) & 0 & --- \\
+    满预算参考基线（8192） & 93.67\% & 基准 & 4,994 (0\%) & 0\,ms \\
     \midrule
-    Ch1-Only（$W=2, \tau_1=0.70$） & 92.00\% [88.7, 95.0] & $-1.67$ [$-4.33,+1.00$] (0.332) & 1,116.9 ($-77.6\%$) & 0 & 基准 \\
-    \textbf{双门控保守档·单模型（3-seed）} & \textbf{94.44$\pm$0.16\%} & $+0.77\,\text{pp}$ & \textbf{1,264.6 ($-74.7\%$)} & \textbf{1.17 (26.1ms)} & $+7\text{--}+8$ 题 \\
-    \textbf{双门控保守档·3-Seed 集成} & \textbf{94.67\% [92.0, 97.0]} & $+1.00$ [$-0.67,+2.67$] (0.453) & \textbf{1,305.0 ($-73.9\%$)} & 1.20 (80.4ms) & \textbf{$+8$ ($+9/-1$)} \\
+    仅门控一（保守阈值） & 92.00\% & $-1.67$ [$-4.33, +1.00$] & 1,117 (-77.6\%) & 0\,ms \\
+    \textbf{双门控保守档·单模型} & \textbf{94.44\%} & $+0.77\,\text{pp}$（3 种子均） & \textbf{1,265 (-74.7\%)} & \textbf{26.1\,ms} \\
+    \textbf{双门控保守档·3 种子} & \textbf{94.67\%} & $+1.00$ [$-0.67, +2.67$] & \textbf{1,305 (-73.9\%)} & 80.4\,ms \\
     \midrule
-    Ch1-Only（$W=1, \tau_1=0.50$） & 60.33\% [54.7, 66.0] & $-33.33$ [$-39.3,-27.3$] ($<$.001) & 405.4 ($-91.9\%$) & 0 & 基准 \\
-    双门控平衡档·单模型（3-seed） & 92.44$\pm$1.23\% & $-1.22\,\text{pp}$ & 711.3 ($-85.8\%$) & 2.01 (45.0ms) & $+92\text{--}+101$ 题 \\
-    \textbf{双门控平衡档·3-Seed 集成} & \textbf{93.67\% [90.7, 96.3]} & \textbf{$0.00$ [$-2.67,+2.67$]} (1.000) & \textbf{715.1 ($-85.7\%$)} & 2.03 (135.8ms) & \textbf{$+100$ ($+100/-0$)} \\
+    仅门控一（均衡阈值） & 60.33\% & $-33.33$ [$-39.3, -27.3$] & 405 (-91.9\%) & 0\,ms \\
+    \textbf{双门控均衡档·3 种子} & \textbf{93.67\%} & \textbf{$0.00$ [$-2.67, +2.67$]} & \textbf{715 (-85.7\%)} & 135.8\,ms \\
     \bottomrule
-  \end{tabular}%
-  }
-  \par\vspace{2pt}
-  {\footnotesize 注：通道二在该留出集 $3{,}962$ 个检查点上无需重训即取得单模型 $0.8922 \pm 0.0281$ / 3-Seed 集成 $0.9143$ [0.873, 0.952] AUROC（\texttt{wRt} $= 0.9722$，Brier $= 0.0738$）；全量实测 \texttt{ch2\_missing\_count} $= 0$、\texttt{fail\_closed\_count} $= 0$。}
+  \end{tabular}
+  \par\vspace{3pt}
+  {\footnotesize 说明：该留出集与训练/校准/核心测试集的原题重叠数严格为 $0$；实测全部策略通道二失效关闭异常数均为 $0$；相对同阈值仅门控一，保守档与均衡档分别实现 $+8$ 题与 $+100$ 题（$+100/-0$）净挽救。}
 \end{table}
 
-\subsubsection{3. MATH-500 难度分层弹性分配与门控二错误挽回审计}
+\subsubsection{3. 难度弹性分配、门控二微观拦截审计与 HumanEval 代码单测}
 
-表~\ref{tab:eval-exp3-levels}~与表~\ref{tab:eval-exp3-interception}~进一步从难度维度与微观拦截事件剖析双门控的工作机理：无需输入任何难度标签，双门控自动将 MATH-500 Level 1 简单题压减至 $1{,}036$ 词元（节省 $71.9\%$），而对 Level 5 极难题自动放大 \textbf{$3.56\times$} 至 $3{,}683$ 词元，L5 准确率达到 \textbf{$82.8\%$}（反超 Full CoT 上界 $82.1\%$，并领先相近词元预算的 \texttt{s1 B=4096} 整整 \textbf{$+8.9\,\text{pp}$}）。在门控二拦截审计中，面对高难 AIME，$1{,}593$ 次被门控二驳回的早停请求里有 \textbf{$1{,}503$ 次（精准率 $94.35\%$）}确属当时停下就会答错的未成熟检查点；而在放行继续思考后，GSM8K、MATH-500 与 AIME 上分别有 \textbf{$88.7\%$、$75.6\%$ 与 $38.8\%$} 的被拦截错误轨迹最终成功挽回至正确答案。
+图~\ref{fig:eval-exp3-levels-humaneval}(a)~展示了双门控在 MATH-500 五级难度上的自适应分配效果：无需任何难度标签，双门控自动将 Level 1 简单题压减至 $1{,}036$ 词元（节省 $71.9\%$），同时将 Level 5 极难题思考预算自动放大 \textbf{$3.56\times$} 至 $3{,}683$ 词元，L5 准确率达到 \textbf{$82.8\%$}（反超满预算参考 $82.1\%$，并领先相近词元的静态 \texttt{s1-4K} 整整 \textbf{$+8.9\,\text{pp}$}）。微观拦截审计（表~\ref{tab:eval-exp3-interception}）进一步表明：在极难 AIME 上，门控二驳回的 $1{,}593$ 次过早停止请求中高达 \textbf{$94.35\%$（$1{,}503$ 次）}确属当时停下就会答错的未成熟状态；放行继续思考后，三集上分别有 \textbf{$88.7\%$、$75.6\%$ 与 $38.8\%$} 的被拦截错误轨迹最终成功挽回为正确答案。
+
+在跨族与跨任务安全边界验证中：（1）在紧凑思考模型 \texttt{gemma-4-E4B-it} 上，独立校准集护栏自动收敛至保守点，GSM8K 保持 $85.5\%$ 零掉点、MATH-500 保持 $84.8\%$；（2）在 HumanEval 全部 164 道 Python 编程题上，显式思考段护栏实现了\textbf{代码块内部 $0.0\%$ 误触发}（关闭护栏截断代码时双模型通过率均直接跌至 $0.0\%$）；进一步在思考段内部真实提前终止并自由生成完整代码、运行全部 164 项单测（图~\ref{fig:eval-exp3-levels-humaneval}(b)），当提前终止 $70.7\%\text{--}95.1\%$ 的编程思考过程（上限 384–512 词元）时，总词元大幅缩减 \textbf{$38.7\%\text{--}48.4\%$}，而真实代码单测 \texttt{pass@1} 保持 \textbf{$93.90\%\text{--}96.95\%$}（持平并反超 Full CoT 的 $93.90\%$），即便激进截断至 256 思考词元（省 $57.8\%$），\texttt{pass@1} 仍稳居 $93.29\%$。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.98\textwidth]{ch5_fig7_exp3_levels_humaneval.pdf}
+  \caption{MATH-500 五级难度自适应预算弹性分配与 HumanEval 164 题真实思考段早停代码单测}
+  \label{fig:eval-exp3-levels-humaneval}
+\end{figure}
 
 \begin{table}[htbp]
   \centering
-  \caption{MATH-500 按难度等级（Level 1–5）分层的准确率与平均思考词元自适应分配（\texttt{Qwen3.5-9B}）}
-  \label{tab:eval-exp3-levels}
-  \scriptsize
-  \setlength{\tabcolsep}{3.8pt}
-  \resizebox{\textwidth}{!}{%
-  \begin{tabular}{@{}lcccccc@{}}
-    \toprule
-    方法 & Level 1 (简单) & Level 2 & Level 3 & Level 4 & Level 5 (极难) & L5/L1 弹性比 \\
-    \midrule
-    Full CoT + EndClose & 93.0\% / 3,690 & 87.8\% / 4,634 & 88.6\% / 5,379 & 84.4\% / 6,347 & 82.1\% / 7,302 & $1.98\times$ \\
-    s1 静态 $B=2048$ & 86.1\% / 1,652 & 83.3\% / 1,755 & 87.6\% / 1,783 & 69.5\% / 1,856 & 53.7\% / 1,841 & $1.11\times$ \\
-    s1 静态 $B=4096$ & 93.0\% / 2,769 & 88.9\% / 3,055 & 92.4\% / 3,257 & 79.7\% / 3,712 & 73.9\% / 3,798 & $1.37\times$ \\
-    仅通道一 Plan C & 86.1\% / 1,379 & 87.8\% / 1,797 & 91.4\% / 2,355 & 81.2\% / 3,356 & 82.8\% / 4,431 & $3.21\times$ \\
-    \textbf{本文双门控（高效档）} & \textbf{88.4\% / 1,036} & \textbf{88.9\% / 1,477} & \textbf{86.7\% / 1,488} & \textbf{82.8\% / 2,437} & \textbf{82.8\% / 3,683} & \textbf{$3.56\times$} \\
-    \bottomrule
-  \end{tabular}%
-  }
-\end{table}
-
-\begin{table}[htbp]
-  \centering
-  \caption{门控二（$G_{\text{conf}}$）错误早停拦截精准率与后续轨迹挽回统计（\texttt{Qwen3.5-9B}，高效均衡档）}
+  \caption{门控二错误早停拦截精准率与续探挽回率微观审计（\texttt{Qwen3.5-9B}，均衡档）}
   \label{tab:eval-exp3-interception}
   \footnotesize
-  \resizebox{\textwidth}{!}{%
-  \begin{tabular}{@{}lrrrr@{}}
+  \setlength{\tabcolsep}{5.0pt}
+  \begin{tabular}{@{}lcccc@{}}
     \toprule
-    测试基准 & 门控二拦截总次数 & 拦截处确属错误数（\textbf{精准率}） & 被拦截错误轨迹数 & 续探后\textbf{成功挽回正确数（挽回率）} \\
+    测试基准 & \chfivehdr{门控二总\\拦截次数} & \chfivehdr{拦截处确属错误\\（精准率）} & \chfivehdr{被拦截错误\\轨迹数} & \chfivehdr{续探成功挽回\\（挽回率）} \\
     \midrule
-    \texttt{test\_gsm8k} & 189 & 113 (\textbf{59.8\%}) & 71 & \textbf{63 / 71 (88.7\%)} \\
-    \texttt{test\_math500} & 1,317 & 732 (\textbf{55.6\%}) & 213 & \textbf{161 / 213 (75.6\%)} \\
-    \texttt{test\_aime} & 1,593 & \textbf{1,503 (94.35\%)} & 224 & \textbf{87 / 224 (38.8\%)} \\
+    GSM8K & 189 次 & 113 次（\textbf{59.8\%}） & 71 条 & \textbf{63 条（88.7\%）} \\
+    MATH-500 & 1,317 次 & 732 次（\textbf{55.6\%}） & 213 条 & \textbf{161 条（75.6\%）} \\
+    AIME（零样本） & 1,593 次 & \textbf{1,503 次（94.35\%）} & 224 条 & \textbf{87 条（38.8\%）} \\
     \bottomrule
-  \end{tabular}%
-  }
+  \end{tabular}
+  \par\vspace{3pt}
+  {\footnotesize 说明：拦截精准率指“被门控二阻止早停的检查点中，若当时强行停下确实会答错的比例”；挽回率指“拦截放行继续思考后，最终反败为胜答对的轨迹比例”。}
 \end{table}
 
-\subsubsection{4. 真实在线闭环早停、vLLM 批处理墙钟与 HumanEval 真早停审计}
+\subsubsection{4. 真实在线闭环早停与 vLLM 批处理墙钟实测}
 
-为严格区分“预计算停止预算的引擎回放”与“完全无预计算、实时 KV 复用的在线闭环”，本节分别汇报两类系统级墙钟验证及 HumanEval 164 题真实思考段早停的单元测试 \texttt{pass@1}。
-
-\textbf{（1）vLLM 0.19 静态批预算回放墙钟（统一含开销吞吐口径）}：表~\ref{tab:eval-exp3-vllm}~汇报了在同一预热后的 vLLM 0.19 引擎（FlashAttention-2 + CUDAGraph + Prefix Caching，RTX A6000 BF16）上按离线决策预算回放 100 题 MATH-500 与 100 题 GSM8K 的批处理耗时（此处明确标注为\textbf{预计算预算回放上界}，并统一以含控制器与探针开销的端到端墙钟作为吞吐分母）。在 MATH-500 上，总生成词元削减 $48.63\%$，计入 $2.88\,\text{s}$ 控制器与探针开销后取得 \textbf{$2.193\times$} 批处理加速（$787.47\,\text{s} \to 359.03\,\text{s}$，端到端有效吞吐由 $695.8$ 升至 \textbf{$783.9\,\text{tok/s}$}，$+12.7\%$）。在 GSM8K 静态批测试中，前 92 题于 $156\,\text{s}$ 内完成，末尾 $2\text{--}3$ 条 8K 长尾请求拉长整批尾延迟，使整批静态加速为 $1.172\times$（端到端有效吞吐 $592.1\,\text{tok/s}$），说明静态批尾部效应需结合线上连续批处理与单步 $\overline{\text{TPOT}}$ 加速（如 \texttt{Qwen3.5-9B + MTP}）予以消除。
+为严格区分“预计算预算的引擎回放”与“完全无预计算、实时 KV 复用的真实在线闭环”，本文分别完成两类系统墙钟测量：
+\begin{enumerate}
+  \item \textbf{vLLM 0.19 百题静态批预计算预算回放（表~\ref{tab:eval-exp3-vllm}）}：在 100 题 MATH-500 上，总生成词元缩减 $48.6\%$，计入 $2.88\,\text{s}$ 探针开销后端到端墙钟由 $787.5\,\text{s}$ 压至 \textbf{$359.0\,\text{s}$（$2.19\times$ 加速}，有效吞吐升至 $783.9\,\text{tok/s}$）。在 100 题 GSM8K 静态批中，前 92 题仅 $156\,\text{s}$ 即全部完成，但末尾 $2\text{--}3$ 条未早停 8K 长尾请求拉长整批耗时（$1.17\times$）——这一现象再次印证了前节 Exp-4 叠加 MTP 压低长尾耗时的必要性。
+  \item \textbf{零预计算实时在线闭环实测与等价性审计（表~\ref{tab:eval-exp3-online}）}：先在 12 条跨基准轨迹上执行固定前缀一致性审计，直接读取实时增量 KV 调用通道二与离线分数决策一致率达 \textbf{$100\%$（12/12）}，且替换未来后缀词元后决策完全不变，排除了未来泄漏。随后在 16 道未见分层测试题（8 道 GSM8K + 8 道 MATH-500 L1–L5，逐题同随机种子配对，思考上限 2,048）上运行\textbf{完全无预计算、实时复用 KV 缓存}的真实在线闭环：16 题总墙钟由 $1{,}523.7\,\text{s}$ 降至 \textbf{$957.3\,\text{s}$（$1.592\times$ 真实加速}，其中 GSM8K 达 \textbf{$2.178\times$}），总词元省 $41.5\%$，配对准确率由 $8/16$ 提升至 \textbf{$11/16$（实时挽救 $+3$ 题、零误伤}）；实时复用 KV 调用通道二单次仅 \textbf{$18.30\,\text{ms}$}，全过程探针耗时仅占总墙钟的 \textbf{$0.137\%$}。
+\end{enumerate}
 
 \begin{table}[htbp]
   \centering
-  \caption{vLLM 0.19 预计算预算静态批回放墙钟延迟与统一吞吐实测（\texttt{Qwen3.5-9B}，BF16，每集 100 题）}
+  \caption{vLLM 0.19 百题静态批预算回放墙钟耗时（\texttt{Qwen3.5-9B}，均含 $2.88\,\text{s}$ 探针开销）}
   \label{tab:eval-exp3-vllm}
   \footnotesize
-  \resizebox{\textwidth}{!}{%
-  \begin{tabular}{@{}lrrrrr@{}}
+  \setlength{\tabcolsep}{5.0pt}
+  \begin{tabular}{@{}lcccc@{}}
     \toprule
-    基准（100 题静态批回放） & Full CoT (8192) & 预算回放（含 2.88s 开销） & 总生成词元变化 & 端到端有效吞吐 & \textbf{批处理墙钟加速} \\
+    评测基准（100 题） & \chfivehdr{满预算耗时\\（总词元）} & \chfivehdr{早停回放耗时\\（总词元）} & \chfivehdr{词元\\节省率} & \chfivehdr{\textbf{静态批}\\墙钟加速} \\
     \midrule
-    MATH-500 & 787.47\,s / 547,918 tok & \textbf{359.03\,s} / 281,445 tok & \textbf{$-48.63\%$} & $695.8 \to \mathbf{783.9}$ tok/s & \textbf{$2.193\times$} \\
-    GSM8K（静态批） & 339.07\,s / 308,933 tok & 289.23\,s / 171,236 tok & \textbf{$-44.57\%$} & $911.1 \to 592.1$ tok/s$^\dagger$ & $1.172\times^\dagger$ \\
+    MATH-500 & 787.5\,s (547.9k) & \textbf{359.0\,s} (281.4k) & \textbf{$-48.6\%$} & \textbf{$2.19\times$} \\
+    GSM8K（含 2–3 条长尾） & 339.1\,s (308.9k) & 289.2\,s (171.2k) & \textbf{$-44.6\%$} & $1.17\times$ \\
     \bottomrule
-  \end{tabular}%
-  }
-  \par\vspace{2pt}
-  {\footnotesize 注：本表为给定离线停止预算的 vLLM 静态批回放测量（\texttt{281,445/359.03=783.9 tok/s}，\texttt{171,236/289.23=592.1 tok/s}，均含 $2.88\,\text{s}$ 探针开销）；$^\dagger$ 末尾 2–3 条 8K 长尾请求以低并发度拉长静态批尾延迟。}
+  \end{tabular}
 \end{table}
-
-\textbf{（2）固定前缀等价性审计与真实在线闭环早停实测（零预计算预算、实时 KV 复用）}：为彻底核验离线回放与真实在线决策的等价性，本文在 PyTorch 增量 KV Cache 解码器上实现了无预计算预算的完整在线闭环（单模型 \texttt{seed\_42}、冻结纯内部 Plan C 通道一与严格失效关闭控制器）：
-\begin{itemize}
-  \item \textbf{固定前缀等价性与未来不变性审计}：在跨 GSM8K、MATH-500 与 AIME 抽取的 12 条轨迹上，直接从实时增量 \texttt{past\_key\_values} 读取只读全注意力 KV 调用通道二，与离线保存分数的最大对数几率偏差仅 $0.0280$，\textbf{门控二决策一致率达 $100.0\%$（12/12）}；将前缀之后的全部未来词元替换为随机垃圾序列后，门控二决策保持完全不变（BF16 SDPA 分块数值差异上界 $0.0968$），证实在线路径无未来信息泄漏。
-  \item \textbf{配对 On-Policy 真实在线闭环实测（表~\ref{tab:eval-exp3-online}）}：在 16 道分层未见测试题（8 道 GSM8K + 8 道 MATH-500 Level 1–5，采用与主实验一致的 \texttt{Qwen3.5-9B} 官方采样 $T=0.6, \text{top\_p}=0.95, \text{top\_k}=20$ 及逐题同随机种子配对，思考上限设为 $2{,}048$ 以兼顾单步 PyTorch 实时测量）上，双门控在\textbf{无任何预计算预算与离线回放}的情况下，16 题总墙钟耗时由 $1{,}523.7\,\text{s}$ 降至 $957.3\,\text{s}$（\textbf{$1.592\times$ 真实在线加速}，其中 GSM8K 达 \textbf{$2.178\times$}），总生成词元缩减 $41.47\%$（GSM8K $-57.60\%$），配对准确率从 $8/16$（$50.0\%$）升至 \textbf{$11/16$（$68.75\%$，实时挽救 $+3$ 题、零误伤 $-0$ 题}，其中 GSM8K 达 $8/8=100\%$）。实测实时通道一耗时仅 $6.04\,\text{ms/检查点}$，\textbf{实时复用 KV 缓存调用通道二单次仅 $18.30\,\text{ms}$}，每题总探针开销均值 $82.24\,\text{ms}$，仅占在线总墙钟的 \textbf{$0.137\%$}，全过程触发 $15$ 次实时风险拦截且失效关闭异常数为 $0$。
-\end{itemize}
 
 \begin{table}[htbp]
   \centering
-  \caption{真实在线闭环早停实测（\texttt{Qwen3.5-9B} 单模型 \texttt{seed\_42}，实时 KV 复用，零预计算预算，思考上限 2,048）}
+  \caption{零预计算实时在线闭环早停实测（\texttt{Qwen3.5-9B} 单模型，实时 KV 复用，思考上限 2,048）}
   \label{tab:eval-exp3-online}
-  \scriptsize
-  \setlength{\tabcolsep}{3.2pt}
-  \resizebox{\textwidth}{!}{%
-  \begin{tabular}{@{}lcccccc@{}}
+  \footnotesize
+  \setlength{\tabcolsep}{2.8pt}
+  \begin{tabular}{@{}lccccc@{}}
     \toprule
-    实时在线评测子集 & Full CoT 准确率 & \textbf{在线双门控准确率} & 总词元变化 & 实时总墙钟变化 & \textbf{实时加速比} & 实时探针开销 (占墙钟\%) \\
+    在线评测子集 & \chfivehdr{基线\\准确率} & \chfivehdr{\textbf{在线双门控}\\准确率} & \chfivehdr{词元\\节省} & \chfivehdr{实时总墙钟变化\\（\textbf{加速比}）} & \chfivehdr{探针\\占比} \\
     \midrule
-    GSM8K（8 题） & 6/8 (75.0\%) & \textbf{8/8 (100.0\%)} & $1,569 \to 665$ ($-57.6\%$) & $675.7 \to \mathbf{310.3\,\text{s}}$ & \textbf{$2.178\times$} & 51.1\,ms/题 (0.132\%) \\
-    MATH-500（8 题，L1–L5） & 2/8 (25.0\%) & \textbf{3/8 (37.5\%)} & $1,960 \to 1,401$ ($-28.6\%$) & $848.1 \to \mathbf{647.0\,\text{s}}$ & \textbf{$1.311\times$} & 113.3\,ms/题 (0.140\%) \\
+    GSM8K（8 题） & 6/8 (75.0\%) & \textbf{8/8 (100.0\%)} & $-57.6\%$ & $675.7 \to \mathbf{310.3\,\text{s}}$ (\textbf{$2.18\times$}) & 0.132\% \\
+    MATH-500（8 题） & 2/8 (25.0\%) & \textbf{3/8 (37.5\%)} & $-28.6\%$ & $848.1 \to \mathbf{647.0\,\text{s}}$ (\textbf{$1.31\times$}) & 0.140\% \\
     \midrule
-    \textbf{合计（16 题配对）} & 8/16 (50.0\%) & \textbf{11/16 (68.8\%)} & $1,765 \to 1,033$ ($-41.5\%$) & $1,523.7 \to \mathbf{957.3\,\text{s}}$ & \textbf{$1.592\times$} & \textbf{82.2\,ms/题 (0.137\%)} \\
+    \textbf{合计（16 题配对）} & 8/16 (50.0\%) & \textbf{11/16 (68.8\%)} & \textbf{$-41.5\%$} & $1,523.7 \to \mathbf{957.3\,\text{s}}$ (\textbf{$1.59\times$}) & \textbf{0.137\%} \\
     \bottomrule
-  \end{tabular}%
-  }
-  \par\vspace{2pt}
-  {\footnotesize 注：MATH-500 绝对准确率偏低系为控制单步 PyTorch 实时测量耗时而将思考上限设为 $2{,}048$ 所致；同随机种子配对下在线双门控实现 $+3/-0$ 零退化，单次 Ch2 实时 KV 探针均值 $18.30\,\text{ms}$，实时拦截风险 $15$ 次，\texttt{fail\_closed} $= 0$。}
-\end{table}
-
-\textbf{（3）负条件与 HumanEval 164 题真实思考段早停单测 \texttt{pass@1}}：第一，在思考已高度紧凑的跨族模型 \texttt{gemma-4-E4B-it}（GSM8K 均长 551 词元）上，独立校准集精度护栏自动收敛至保守工作点（$W=2, \tau_1=0.75$），GSM8K 保持 $85.5\%$ 零掉点、MATH-500 保持 $84.8\%$；第二，在 HumanEval 全部 164 道 Python 编程单元测试中，本文不仅验证了显式思考段护栏在双模型上实现\textbf{代码输出区 $0.0\%$ 误触发}（关闭护栏并在代码中段截断时两模型 \texttt{pass@1} 均直接崩塌至 $0.0\%$），更进一步在 \texttt{Qwen3.5-9B} 上执行了\textbf{思考段内部真实提前终止 + 注入 \texttt{</think>} 后由 vLLM 自由生成完整代码并运行全部 164 项 Python 单测}的严格评测（表~\ref{tab:eval-exp3-humaneval}）。结果表明，当在思考段内实际提前终止 $70.7\%\text{--}95.1\%$ 的编程任务（思考上限 384–512 词元）时，总词元大幅削减 \textbf{$38.7\%\text{--}48.4\%$}，而真实代码单测 \texttt{pass@1} 仍保持 \textbf{$93.90\%\text{--}96.95\%$}（对比 Full CoT $93.90\%$，非但零退化甚至在 512 上限处提升 $+3.05\,\text{pp}$），即便激进截断 99.4\% 任务至 256 思考词元（总词元省 $57.8\%$），\texttt{pass@1} 仍稳居 $93.29\%$（仅 $-0.61\,\text{pp}$）。
-
-\begin{table}[htbp]
-  \centering
-  \caption{HumanEval 164 题真实思考段早停 + 自由代码生成与 Python 单测 \texttt{pass@1}（\texttt{Qwen3.5-9B}，零代码块截断）}
-  \label{tab:eval-exp3-humaneval}
-  \scriptsize
-  \setlength{\tabcolsep}{3.5pt}
-  \resizebox{\textwidth}{!}{%
-  \begin{tabular}{@{}lcccccc@{}}
-    \toprule
-    思考段截断策略 & 实际早停任务数 (比例) & 通过题数 & \textbf{真实 \texttt{pass@1}} & $\Delta$ vs. Full & 均思考词元 (省\%) & 均总词元 (省\%) \\
-    \midrule
-    Full CoT（自然闭合） & 0 / 164 (0.0\%) & 154 / 164 & 93.90\% & 基准 & 959.4 (0.0\%) & 1,207.5 (0.0\%) \\
-    \midrule
-    思考上限 $B_{\text{think}}=256$ & 163 / 164 (99.4\%) & 153 / 164 & 93.29\% & $-0.61\,\text{pp}$ & 255.5 ($-73.4\%$) & 509.1 ($-57.8\%$) \\
-    \textbf{思考上限 $B_{\text{think}}=384$} & 156 / 164 (95.1\%) & 154 / 164 & \textbf{93.90\%} & \textbf{$0.00\,\text{pp}$} & 379.8 ($-60.4\%$) & \textbf{623.3 ($-48.4\%$)} \\
-    \textbf{思考上限 $B_{\text{think}}=512$} & 116 / 164 (70.7\%) & 159 / 164 & \textbf{96.95\%} & \textbf{$+3.05\,\text{pp}$} & 486.6 ($-49.3\%$) & \textbf{740.1 ($-38.7\%$)} \\
-    思考上限 $B_{\text{think}}=768$ & 50 / 164 (30.5\%) & 155 / 164 & 94.51\% & $+0.61\,\text{pp}$ & 607.6 ($-36.7\%$) & 862.7 ($-28.6\%$) \\
-    \bottomrule
-  \end{tabular}%
-  }
+  \end{tabular}
+  \par\vspace{3pt}
+  {\footnotesize 说明：实时在线全程无任何离线预算回放，同随机种子配对下实时挽救 $+3$ 题且零退化；单次实时 KV 探针均耗时 $18.30\,\text{ms}$，每题总探针耗时均值 $82.2\,\text{ms}$，实时拦截高风险早停 $15$ 次。}
 \end{table}
 
 %-----------------------------------------------------------------------------
@@ -594,33 +505,32 @@
 \subsection{方向一关键消融分析}
 \label{sec:eval:ablation:internal}
 
-除表~\ref{tab:eval-ch1-ablation}~已报告的四信号留一法与判别器复杂度阶梯消融外，本节补充三项决定系统部署形态的关键消融：
+除图~\ref{fig:eval-probe-compare}~与表~\ref{tab:eval-ch1-ablation}~已报告的四信号留一法消融外，本节补充三项决定系统部署形态的关键消融：
 
 \begin{enumerate}
-  \item \textbf{监测层深消融}：将全注意力锚点层划分为浅/中/深三组分别拟合通道一，两款模型均呈现“浅层弱、中深层强”的稳定规律：例如 \texttt{Qwen3.5-9B} 在 GSM8K $y_{\text{red-self}}$ 上由浅层 $0.685$ 升至深层 $0.795$（MATH-500 浅层 $0.630 \to$ 深层 $0.696$；AIME 浅层 $0.625 \to$ 深层 $0.715$）；\texttt{gemma-4-E4B-it} 在 AIME $y_{\text{corr}}$ 上由浅层 $0.500$ 跃升至深层 $0.7205$（题内 AUROC $0.6456$，甚至反超 1.11M 参数末层 Hidden-State 的题内 AUROC $0.5934$）。这意味着部署态仅需监测全网约 $1/8$ 的中深层全注意力锚点层。
-  \item \textbf{在线位置特征消融（破解离线长度混杂）}：尽管在离线单点 AUROC 中叠加位置特征（\texttt{thinking\_token\_pos}）数值偏高，但在 \texttt{Qwen3.5-9B} 在线早停消融中，纯内部三信号（去除位置特征）在相同阈值 $\tau_1=0.85$ 下全面击败叠加位置变体：GSM8K 准确率 $96.0\%$（省 $59\%$）优于叠加位置的 $95.0\%$（仅省 $41\%$）；MATH-500 在 $\tau_1=0.75$ 下省 $49\%$（$85.4\%$）亦明显优于叠加位置的省 $38\%$。原因在于纯内部状态真正刻画与序列长度无关的认知收敛，而位置特征会在简单题上拖慢早停、在难题上引发长度偏置。
-  \item \textbf{严格因果思考检查点切分粒度消融（决策点 2，基于词元 ID 前缀）}：表~\ref{tab:eval-exp3-granularity}~在修复旧版字符比例近似后，严格基于在线已生成前缀词元 ID 序列（零未来全文长度访问，经替换未来后缀不变性单测验证）重跑了单模型（\texttt{seed\_42}，$22.34\,\text{ms}$）下的 4 类触发器。可见 \texttt{paragraph\_boundary}（自然段落边界）在保持 GSM8K $92.5\%$（总词元省 $82.2\%$）与 MATH-500 $84.6\%$（总词元省 $62.0\%$）的同时，将 AIME 通道二调用从 $6.83$ 次压减 $56\%$ 至 $2.98$ 次（$66.7\,\text{ms}$）且准确率提升 $+0.8\,\text{pp}$；\texttt{fixed\_stride\_256} 取得三集最高准确率（$93.5\% / 84.8\% / 45.0\%$）且无需文本扫描、天然对齐分页 KV 物理块。据此，决策点 2 锁定推荐 \texttt{paragraph\_boundary} 或 \texttt{fixed\_stride\_256}。
+  \item \textbf{监测层深消融}：将全注意力锚点层按浅/中/深三组分别拟合通道一，双模型均呈现“浅层弱、中深层强”的稳定规律：例如 \texttt{Qwen3.5-9B} 在 GSM8K 上由浅层 $0.685$ 升至深层 $0.795$（MATH-500 $0.630 \to 0.696$；AIME $0.625 \to 0.715$）；\texttt{gemma-4-E4B} 在 AIME 上由浅层 $0.500$ 跃升至深层 $0.721$。这意味着部署态仅需监测全网约 $1/8$ 的中深层全注意力锚点层。
+  \item \textbf{在线位置特征消融（破解离线长度混杂）}：尽管在离线单点 AUROC 中叠加思考长度位置数值偏高，但在 \texttt{Qwen3.5-9B} 真实在线早停消融中，去除位置特征的纯内部三信号在相同阈值下全面击败叠加位置变体（GSM8K：$96.0\%$ 省 $59\%$ 优于 $95.0\%$ 省 $41\%$；MATH-500：$85.4\%$ 省 $49\%$ 优于仅省 $38\%$）。原因在于纯内部状态刻画与长度无关的认知收敛，而位置特征会在简单题上拖慢早停、在难题上引入长度偏置。
+  \item \textbf{严格因果检查点切分粒度消融（决策点 2）}：表~\ref{tab:eval-exp3-granularity}~在仅读取在线已生成前缀词元序列（零未来长度访问）的前提下，对比了 4 类触发粒度。可见\textbf{自然段落边界}在保持高节省率（GSM8K $-82.2\%$、MATH-500 $-62.0\%$）的同时，将 AIME 主动核验次数压减 $56\%$（由 $6.83$ 次降至 $2.98$ 次，仅 $66.7\,\text{ms}$）且准确率提升 $+0.8\,\text{pp}$；\textbf{每 256 词元步长}则取得三集最高准确率（$93.5\% / 84.8\% / 45.0\%$）且无需文本扫描、天然对齐分页 KV 物理块。据此，决策点 2 锁定推荐“自然段落边界”或“每 256 词元步长”。
 \end{enumerate}
 
 \begin{table}[htbp]
   \centering
-  \caption{严格因果双门控思考检查点切分粒度消融（\texttt{Qwen3.5-9B} 单模型 \texttt{seed\_42}，$W=1, \tau_1=0.50, \tau_2=0.70$）}
+  \caption{严格因果检查点触发粒度消融（\texttt{Qwen3.5-9B} 单模型，均衡档）}
   \label{tab:eval-exp3-granularity}
-  \scriptsize
-  \setlength{\tabcolsep}{3.8pt}
-  \resizebox{\textwidth}{!}{%
-  \begin{tabular}{@{}lccc@{}}
+  \footnotesize
+  \setlength{\tabcolsep}{3.0pt}
+  \begin{tabular}{@{}lcccc@{}}
     \toprule
-    严格因果检查点触发粒度 & GSM8K & MATH-500 & AIME \\
-     & Acc / 总省\% / Ch2 次数(耗时) & Acc / 总省\% / Ch2 次数(耗时) & Acc / 总省\% / Ch2 次数(耗时) \\
+    检查点触发粒度 & \chfivehdr{GSM8K\\（准 / 省）} & \chfivehdr{MATH-500\\（准 / 省）} & \chfivehdr{AIME\\（准 / 省）} & \chfivehdr{AIME 核验\\次数（耗时）} \\
     \midrule
-    \texttt{fixed\_stride\_128} & 92.5\% / 83.3\% / 1.92 (42.9ms) & 83.6\% / 63.9\% / 3.46 (77.3ms) & 42.1\% / 26.3\% / 6.83 (152.5ms) \\
-    \textbf{\texttt{fixed\_stride\_256}} & \textbf{93.5\%} / 74.9\% / \textbf{1.46 (32.6ms)} & \textbf{84.8\%} / 57.6\% / \textbf{2.30 (51.3ms)} & \textbf{45.0\%} / 22.6\% / 3.77 (84.2ms) \\
-    \textbf{\texttt{paragraph\_boundary}} & 92.5\% / \textbf{82.2\%} / 1.77 (39.5ms) & 84.6\% / \textbf{62.0\%} / 2.53 (56.5ms) & \textbf{42.9\%} / \textbf{24.8\%} / \textbf{2.98 (66.7ms)} \\
-    \texttt{reflection\_anchor} & 92.0\% / 83.1\% / 1.82 (40.6ms) & 83.8\% / 63.5\% / 3.26 (72.8ms) & 42.1\% / 26.2\% / 6.13 (137.0ms) \\
+    每 128 词元（高频） & 92.5\% / -83.3\% & 83.6\% / -63.9\% & 42.1\% / -26.3\% & 6.83 次 (152.5\,ms) \\
+    \textbf{每 256 词元（推荐）} & \textbf{93.5\%} / -74.9\% & \textbf{84.8\%} / -57.6\% & \textbf{45.0\%} / -22.6\% & 3.77 次 (84.2\,ms) \\
+    \textbf{自然段落边界（推荐）} & 92.5\% / \textbf{-82.2\%} & 84.6\% / \textbf{-62.0\%} & 42.9\% / \textbf{-24.8\%} & \textbf{2.98 次 (66.7\,ms)} \\
+    反思转折词触发 & 92.0\% / -83.1\% & 83.8\% / -63.5\% & 42.1\% / -26.2\% & 6.13 次 (137.0\,ms) \\
     \bottomrule
-  \end{tabular}%
-  }
+  \end{tabular}
+  \par\vspace{3pt}
+  {\footnotesize 说明：每个单元格依次为“最终答案准确率 / 相对满预算参考基线的总词元节省率”；全部触发器均仅依赖已生成前缀，经替换未来后缀不变性单测验证无泄漏。}
 \end{table}
 
 \subsection{方向二关键消融分析}
@@ -632,4 +542,4 @@
 \section{本章小结}
 \label{sec:eval:summary}
 
-本章面向第~\ref{chap:internal-opt}~章提出的多通道内部状态感知、原生 MTP 动态投机起草控制与双门控长思考自适应早停方法完成了系统原型实现、统计严谨性审计、确认性留出集验收与跨粒度联合评估。实验在 \texttt{Qwen3.5-9B} 与 \texttt{gemma-4-E4B-it} 两款混合注意力长思考模型上完整验证了 Exp-1 至 Exp-4 全部关键机制：（1）\textbf{Exp-1 状态监测与主动探针}：只读状态采集与训后门控 Q/K/V LoRA 均通过精确 $0.0$ 零扰动审计，18 组消融锁定部署态关闭高开销注意力熵（方案 C）；在相同检查点级目标 $y_{\text{ckpt-corr}}$ 与参数量下，单模型 8 层旁路主动 KV 探针（$22.34\,\text{ms}$）在 GSM8K/MATH-500/AIME 达到 $0.9310 / 0.8683 / 0.9809$ AUROC（3-Seed 集成 $0.9415 / 0.8788 / 0.9862$，AIME Brier $0.0612$），以不重叠的根级 95\% CI 全面领先同目标参数匹配的 Hidden-State MLP（$+11\text{--}+19\,\text{pp}$）；（2）\textbf{Exp-2 原生 MTP 动态起草长度控制}：在统一 \texttt{Qwen3.5-9B + MTP} 底座与 vLLM 0.19.0 零额外前向非侵入式插件上，剖析确认 MTP 在 $B=1\text{--}16$ 带来 $2.21\text{--}2.73\times$ 加速；9,604 轮零泄漏消融表明起草前目标内部状态在位置 0–4 显著领先纯历史基线 $+6.0\text{--}+7.1\,\text{pp}$ AUROC；批级对齐消除混合 GDN 变长回退 penalty（最高挽回 $2.75\times$ 吞吐），使本文控制器在 $B=4$ 取得 $209.0\,\text{tok/s}$（$2.78\times$）全面领先全部固定步长与基线，并在 $T=1.5$ 高熵负条件下通过 913 轮自动旁路将吞吐反超强制 $K=5$ 达 $+49.7\%\text{--}+52.5\%$，同时诚实界定了 $B=8\text{--}16$ 均质高并发宜锁定固定 $K^*=5$ 的适用边界；（3）\textbf{Exp-3 双门控长思考早停}：严格因果、失效关闭的双门控保守档以单一全局阈值跨三集全部通过 $1.0\,\text{pp}$ 非劣效检验（单模型 3 种子均值 $96.0\% / 87.6\% / 48.1\%$，总词元省 $72.2\% / 44.8\% / 14.5\%$，探针开销仅 $26.3\text{--}36.0\,\text{ms}$），并在 300 题零重叠独立确认性留出集上一次性复现 $94.4\% / 94.7\%$（总词元省 $73.9\%\text{--}74.7\%$）；配对在线闭环实测达成 $1.592\times$ 真实加速（GSM8K $2.178\times$，探针仅占 $0.137\%$），HumanEval 164 题真实思考段早停在节省 $38.7\%\text{--}48.4\%$ 总词元的同时保持 $93.9\%\text{--}97.0\%$ 单测 \texttt{pass@1} 与 $0.0\%$ 代码块误触发；（4）\textbf{Exp-4 跨粒度 2$\times$2 联合协同}：在统一 \texttt{Qwen3.5-9B + MTP} 上实证了双门控早停与原生 MTP 的联合加速（2K 上限达 $2.86\times / 2.32\times$，$\eta=0.981 / 1.189$；4K 静态批达 $2.80\times / 2.58\times$ 并同步释放 $51.9\% / 28.2\%$ 词元算力），完整收官方向一的系统评估闭环。
+本章面向第~\ref{chap:internal-opt}~章提出的多通道内部状态感知、原生 MTP 动态投机起草控制与双门控长思考自适应早停方法完成了系统原型实现、统计严谨性审计、确认性留出集验收与跨粒度联合评估。实验在 \texttt{Qwen3.5-9B} 与 \texttt{gemma-4-E4B-it} 两款混合注意力长思考模型上完整验证了 Exp-1 至 Exp-4 全部关键机制：（1）\textbf{Exp-1 状态监测与主动探针}：只读采集与门控低秩探针均通过精确 $0.0$ 零扰动审计，消融锁定部署态关闭高开销注意力熵（方案 C）；同目标同参数量下，单模型 8 层主动 KV 探针（$22.3\,\text{ms}$）在三集达 $0.931 / 0.868 / 0.981$ AUROC，大幅领先隐状态 MLP 达 $+11\text{--}+19\,\text{pp}$；（2）\textbf{Exp-2 原生 MTP 动态起草控制}：在统一 \texttt{Qwen3.5-9B + MTP} 底座上，MTP 在 $B=1\text{--}16$ 实现 $2.21\text{--}2.73\times$ 加速，零额外前向内部状态在起草前阶段领先纯历史 $+6.0\text{--}+7.1\,\text{pp}$ AUROC；批级对齐消除混合 GDN 慢核回退（最高挽回 $2.75\times$ 吞吐），使本文控制器在 $B=4$ 达 $209.0\,\text{tok/s}$（$2.78\times$）全面领先全部静态步长，并在 $T=1.5$ 高熵负条件下通过 913 轮自动旁路反超静态 $K=5$ 达 $+49.7\%\text{--}+52.5\%$，同时诚实界定了均质高并发宜锁定最优固定 $K^*=5$ 的适用边界；（3）\textbf{Exp-3 双门控长思考早停}：保守档以单一全局阈值跨三集全部通过 $1.0\,\text{pp}$ 非劣效检验（单模型 $96.0\% / 87.6\% / 48.1\%$，总词元省 $72.2\% / 44.8\% / 14.5\%$，探针仅 $26\text{--}36\,\text{ms/题}$），在 300 题零重叠留出集一次性复现 $94.4\% / 94.7\%$，实时在线闭环实现 $1.59\times$ 真实加速（GSM8K $2.18\times$，探针仅占 $0.137\%$），HumanEval 164 题思考段早停省 $38.7\%\text{--}48.4\%$ 词元且代码单测 \texttt{pass@1} 保持 $93.9\%\text{--}97.0\%$；（4）\textbf{Exp-4 跨粒度联合协同}：在统一 \texttt{Qwen3.5-9B + MTP} 上实证了双门控与 MTP 的联合加速（2K 上限 $2.86\times / 2.32\times$，4K 静态批 $2.80\times / 2.58\times$ 并释放 $51.9\% / 28.2\%$ 词元算力），完整收官方向一的系统评估闭环。

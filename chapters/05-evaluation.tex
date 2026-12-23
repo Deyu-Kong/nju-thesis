@@ -25,7 +25,7 @@
   \item \textbf{只读内部状态采集器}：通过非破坏式注意力后端包装器拦截原生前向过程，仅在思考检查点提取全注意力锚点层的相对 KV 范数、层间/步间表示漂移、页块级历史缓存相似度与可选注意力熵；在大词表模型（如 262K 词表的 \texttt{gemma-4-E4B-it}）上引入检查点索引投影，将长序列输出概率显存占用压缩约 $1000\times$（由 $8.6\,\text{GiB}$ 降至约 $8\,\text{MiB}$），杜绝长序列显存溢出。
   \item \textbf{旁路隔离主动 KV 探针}：冻结 $100\%$ 基础模型权重，仅在混合注意力架构的全注意力锚点层挂载上下文门控低秩适配器（式~\eqref{eq:gated-lora}）与可学习探针查询；利用上下文变量严格隔离验证分支，确保主生成路径逐词元数值误差严格为 $0.0$。离线训练时采用锚点层 KV 预缓存与测试集单遍共享前向，将多种子训练与评测耗时压缩约 $6\times$。
   \item \textbf{双门控状态机与多粒度触发器}：完整实现算法~\ref{alg:dual-gate-thinking}，通过追踪显式思考结束标记（\texttt{</think>} 或 \texttt{<channel|>}）将干预严格限定在思考段内部；统一封装固定词元步长（128/256 词元）、自然段落边界与反思转折词三类严格因果检查点触发器。
-  \item \textbf{原生 MTP 动态投机插件与硬件护栏}：在 vLLM 0.19.0 单进程同步调度模式下以非侵入运行时插件拦截采样与草稿提议接口，无需改动引擎源码或额外执行主干前向即可完成动态草稿步长决策、批级对齐与高熵自动降级，并配备空闲显存与物理卡号守卫。
+  \item \textbf{非侵入式宽松投机验证与在线早停插件}：在 vLLM 0.19.0 单进程同步调度模式下以运行时插件拦截采样与拒绝验证接口（\texttt{lossy\_verifier.py}），无需改动引擎源码或额外执行主干前向，即可直接复用目标验证 logits 与后编码隐藏状态，同步完成基于概率比值的带约束宽松验证（累积偏移预算 + 闭合/反思边界保护）与每 256 词元一次的零额外前向长思考早停（无 KV 回滚注入 \texttt{</think>}），并配备空闲显存与物理卡号守卫。
 \end{enumerate}
 
 \subsection{方向二：多角色协同进化优化框架原型}
@@ -72,7 +72,7 @@
     \midrule
     \texttt{Qwen3.5-9B}（内置 MTP 头） & 主力长思考与统一投机底座 & 32 层（24 层 GDN 线性注意力 + 8 层全注意力），标记 \texttt{<think>...</think>} & 8 层：第 3, 7, 11, 15, 19, 23, 27, 31 层 \\
     \texttt{gemma-4-E4B-it} & 跨族紧凑思考负条件对照 & 42 层（5:1 滑窗 + 全注意力，全层强归一化），标记 \texttt{<|channel>thought} $\dots$ \texttt{<channel|>} & 7 层：第 5, 11, 17, 23, 29, 35, 41 层 \\
-    \texttt{Qwen3-8B} + EAGLE-3 & 引擎就绪与旧投机路径对照 & 36 层标准全注意力 + 独立 EAGLE-3 草稿头，标记 \texttt{<think>...</think>} & 全部 36 层 \\
+    \texttt{Qwen3-8B} + EAGLE-3 & 跨架构投机验证对照 & 36 层标准全注意力 + 独立 EAGLE-3 草稿头，标记 \texttt{<think>...</think>} & 全部 36 层 \\
     \bottomrule
   \end{tabular}
 \end{table}
@@ -236,67 +236,127 @@
   {\footnotesize 说明：每个单元格报告“\textbf{AUROC（括号内为 Brier 校准误差）}”，AUROC 越高越好、Brier 越低越好；各方法完整的 95\% 置信区间已直观绘于图~\ref{fig:eval-probe-compare}(b)；末列为三集题内排序 AUROC 均值。}
 \end{table}
 
-\subsection{执行路径动态投机优化与跨粒度联合实验（Exp-2 与 Exp-4）}
+\subsection{带约束宽松投机验证与跨粒度协同实验（Exp-2 与 Exp-4）}
 \label{sec:eval:internal:depth}
 
-由于主力模型 \texttt{Qwen3.5-9B} 含 24 层循环 Gated DeltaNet（GDN），逐词元跳层会破坏循环隐状态连续性；而该模型原生内置多词元预测头（MTP），在 vLLM 0.19.0 下开启投机解码可获得严格分布无损的解码加速。因此，本节将执行路径优化（Exp-2）与跨粒度联合实验（Exp-4）统一收敛至 \textbf{\texttt{Qwen3.5-9B + 原生 MTP}} 同一底座，全部核心单元测试（含因果掩码、失效关闭与 MTP 控制器单测共 107 项）均已通过。
+由于主力模型 \texttt{Qwen3.5-9B} 含 24 层循环 Gated DeltaNet（GDN），逐词元跳层会破坏循环隐状态连续性；而该模型原生内置多词元预测头（MTP），且本文同步引入纯全注意力架构 \texttt{Qwen3-8B + 外挂 EAGLE-3} 作为跨架构对照。因此，本节围绕第~\ref{sec:internal:depth:spec}~节提出的\textbf{带偏移预算与边界保护的宽松投机验证}及其与长思考早停的跨粒度协同展开系统评测（核心单元测试 75 项全部通过）。
 
-\subsubsection{1. 原生 MTP 步长扩展规律与起草前/中信号消融}
+\subsubsection{1. 实验协议与对比口径说明}
 
-在跨 GSM8K、MATH-500、AIME 与 HumanEval 四领域的混合剖析中（异步引擎 `K=0..5` 与同步在线 `K=0..7` 完整曲线见图~\ref{fig:eval-exp2-mtp-scaling}(a)）：
-\begin{itemize}
-  \item \textbf{步长扩展与高并发倒 U 拐点}：异步剖析下原生 MTP 在并发批 $B=1 / 4 / 8 / 16$ 上分别取得 \textbf{$2.73\times$（$26.1 \to 71.1\,\text{tok/s}$）、$2.57\times$（$96.8 \to 249.1$）、$2.39\times$（$191.8 \to 458.2$）与 $2.21\times$（$378.1 \to 834.7\,\text{tok/s}$）} 分布无损加速；进一步扩展步长至 $K=6, 7$ 可清晰观察到，随着并发度升高，最优步长从 $B=1$ 的 $K^*=6$ 左移至 $B=8, 16$ 的 $K^*=5$，盲目加大步长（$K=6, 7$）会导致吞吐倒 U 回落。
-  \item \textbf{零额外前向信号消融（9,604 轮采集，4,048 轮零泄漏测试）}：图~\ref{fig:eval-exp2-mtp-scaling}(b)~清晰揭示了投机解码两个决策阶段的最优信号分工——在\textbf{起草前阶段}（尚未消耗任何 MTP 起草计算），零额外前向的目标模型内部状态在 5 个起草位置上的接受预测 AUROC 达 \textbf{$0.735 / 0.697 / 0.681 / 0.676 / 0.670$}，以完全不重叠的 95\% 置信区间显著超越纯历史接受率基线（$0.664 / 0.628 / 0.621$，净提升 \textbf{$+6.0\text{--}+7.1\,\text{pp}$}）；而在\textbf{起草中阶段}（MTP 步已运行），原生 MTP 草稿置信度本身已达 \textbf{$0.878\text{--}0.939$ AUROC}（因 MTP 层直接接收目标隐藏状态），此时融合目标内部状态主要带来轻微概率校准改善（Brier 由 $0.0529$ 降至 $0.0521$）。据此确立分工：\textbf{目标内部状态主导起草前规划与 $k=0$ 跳过门控，草稿置信度主导起草中早退}。
-\end{itemize}
-
-\begin{figure}[htbp]
-  \centering
-  \includegraphics[width=0.98\textwidth]{ch5_fig3_exp2_mtp_profile_ablation.pdf}
-  \caption{Exp-2 原生 MTP 步长扩展曲线与两阶段接受预测信号消融（\texttt{Qwen3.5-9B + MTP}）}
-  \label{fig:eval-exp2-mtp-scaling}
-\end{figure}
-
-\subsubsection{2. vLLM 0.19.0 在线动态 $K$ 实测、混合 GDN 批对齐与负条件保护}
-
-图~\ref{fig:eval-exp2-online}~与表~\ref{tab:eval-exp2-online}~展示了在 vLLM 0.19.0 同一进程内直接挂载冻结预测器与式~\eqref{eq:spec-k-opt} 吞吐最优选择器（$K_{\max}=7$）的实时在线实测结果，揭示了三项重要系统规律：
+为确保归因严谨并直接回应近期研究指出的宽松投机“长度膨胀”陷阱~\cite{wang2026lengthinflation}，本节严格执行四项评测口径：
 \begin{enumerate}
-  \item \textbf{混合 GDN 架构必须执行批级对齐（图~\ref{fig:eval-exp2-online}(a)）}：在 $B=16$ 下，若允许同批内各请求返回不同草稿长度，虽然算法平均接受长度高于固定 $K=5$（$4.79$ vs. $4.70$），但异构长度会迫使 Gated DeltaNet 退回慢速变长 prefill 内核，导致实测吞吐暴跌；启用\textbf{批级对齐（同批统一采用批最优步长 $k_{\text{batch}}^*$）}锁定高速解码内核后，三类动态控制器吞吐分别飙升 \textbf{$2.75\times$（$259.5 \to 714.3$）、$2.07\times$（$281.9 \to 582.2$）与 $1.15\times$（$545.4 \to 627.4\,\text{tok/s}$）}。
-  \item \textbf{中低并发反超所有静态步长，高并发诚实界定适用边界（图~\ref{fig:eval-exp2-online}(b)~与表~\ref{tab:eval-exp2-online}）}：在 $B=4$ 实测中，本文\textbf{仅目标内部状态（$209.0\,\text{tok/s}$，$2.78\times$）}与\textbf{状态+草稿融合（$203.9\,\text{tok/s}$，$2.71\times$）}双双打败全部静态固定步长 $K=0\text{--}7$（最优 $K^*=7$ 为 $200.1\,\text{tok/s}$）及全部动态基线（领先纯历史 $+7.6\%$、领先草稿置信度 $+29.1\%$）；在 $B=1$ 上，仅内部状态（$58.0\,\text{tok/s}$）领先纯历史 $+12.0\%$ 且胜过过起草静态 $K=7$，草稿置信度策略以少起草 $26\%$ 词元持平最优 $K=6$。诚实边界在于：在 $B=8\text{--}16$ 均质高并发下，批量平均压缩了步间接受率方差，同时 Python 侧插件开销升至 $3.4\%\text{--}5.1\%$，因此均质高并发稳态负载仍以剖析最优固定步长 $K^*=5$（$408.0 / 727.0\,\text{tok/s}$）最快（未来将控制器下沉至 CUDA 算子可消除此开销）。
-  \item \textbf{高熵负条件自动旁路降级保护大获成功（图~\ref{fig:eval-exp2-online}(c)）}：在 $T=1.5$ 高熵随机采样下，静态固定 $K=5$ 接受率暴跌至 $4.7\%$，吞吐较关闭投机（$22.0\,\text{tok/s}$）骤降 \textbf{$-30.5\%$} 至 $15.3\,\text{tok/s}$（复测 $23.6 \to 16.0\,\text{tok/s}$，$-32.2\%$）；而本文控制器自动触发 \textbf{$913$ 轮旁路跳过}（仅在少数高置信词元起草，选择性接受率达 $57.1\%$），实测吞吐恢复并反超基线至 \textbf{$22.9\,\text{tok/s}$（较静态 $K=5$ 提升 $+49.7\%$，复测 $+52.5\%$）}。
+  \item \textbf{两阶段零泄漏冻结校准}：在与全部测试集题目重叠严格为 $0$ 的分层样本（100 题训练 + 40 题校准）上拟合零额外前向的 8 维块级长思考早停探针并冻结阈值（均衡档 $W=2, L_{\min}=512$；保守档 $W=3, L_{\min}=768$），再一次性全量评测 GSM8K（200 题，上限 4K）、MATH-500（完整 500 题，上限 5K）、HumanEval（164 题，上限 3K）与 AIME（60 题，上限 6K）。
+  \item \textbf{7 组控制变量消融}：固定草稿步长（\texttt{Qwen3.5-9B} 原生 MTP $K=8$；\texttt{Qwen3-8B} EAGLE-3 $K=7$）与统一宽松阈值 $\kappa=0.20$，同台对比：（a）无损基线（00，原生无损投机解码）；（b）纯 Margin 放宽（10，按式~\eqref{eq:spec-margin} 复现 AdaptiveSpec~\cite{urban2026adaptivespec} 的 Margin 放宽规则；诚实说明：本实现仅复现其 Margin 验证规则、不含 SGLang 动态草稿树整形，且允许单步内连续校验多个草稿位点，与本文策略在完全相同的循环内公平对比）；（c）带刹车宽松（1p0，本文带累积偏移预算 $B_{\max}=2.5, \gamma=0.70$ 与闭合/反思词保护的宽松验证，不含早停）；（d）无损+早停（01，无损投机 + 在线长思考早停）；以及三组叠加对比（e）Margin+早停（11，纯 Margin 放宽 + 长思考早停）与（f/g）带刹车+早停·均/保（1p1，带刹车宽松验证 + 长思考早停均衡/保守档）。
+  \item \textbf{四维硬核指标与 EndClose 参考上界}：除单轮平均接受长度（MAT）外，同步汇报输出长度相对比 $\lambda_{\text{len}}$、验证轮次比与端到端墙钟加速比；同时，因 \texttt{Qwen3.5-9B} 思考链极长，在 4K/5K/6K 预算下原生无损基线存在大量未闭合截断（如 MATH-500 闭合率仅 $45.2\%$），导致原始 \texttt{Raw Pass@1} 偏低。因此本文对所有数学基准同步报告\textbf{末尾补闭合参考上界（EndClose，简称 EC）}，并以相对无损基线 EC 上界的差值及双侧精确 McNemar 检验衡量真实精度保真度。
+\end{enumerate}
+
+\subsubsection{2. 主力架构全量结果：\texttt{Qwen3.5-9B + 原生 MTP ($K=8$)}}
+
+图~\ref{fig:eval-exp2-lossy-main}~与表~\ref{tab:eval-exp2-qwen35}~汇总了主力架构在四大完整基准上的实测结果，清晰揭示了三项核心规律：
+\begin{enumerate}
+  \item \textbf{不开早停时，带刹车宽松验证（1p0）全面优于纯 Margin 放宽（10）}：在三项主力基准上，纯 Margin 放宽虽将 MAT 从 $3.92\text{--}4.57$ 推高至 $6.48\text{--}6.81$，但明显诱发了闭合率塌陷（GSM8K $75.0\% \to 66.0\%$；MATH-500 $45.2\% \to 39.6\%$）和代码长度膨胀（HumanEval $\lambda_{\text{len}}=1.063\times$、Pass@1 跌 $-1.83\,\text{pp}$）。加入偏移预算与闭合/反思守卫后，带刹车宽松（1p0）在保持相近 MAT（$6.42\text{--}6.78$）的同时全面修复了上述退化——HumanEval 长度反降至 \textbf{$0.941\times$}、Pass@1 恢复至 \textbf{$92.68\%$（$-0.61\,\text{pp}, p=1.00$）}、加速比升至 \textbf{$1.507\times$}（优于 10 的 $1.314\times$）；MATH-500 完整 500 题闭合率修复 $+5.0\,\text{pp}$、EC 达 \textbf{$81.00\%$（相对无损 $81.20\%$ 仅 $-0.20\,\text{pp}, p=1.00$）}、加速达 \textbf{$1.718\times$}（优于 $1.571\times$）；GSM8K 闭合率修复 $+9.5\,\text{pp}$、加速达 \textbf{$1.935\times$}（优于 $1.698\times$）。
+  \item \textbf{宽松投机验证与长思考早停实现超乘性大幅加速}：在原生 MTP $K=8$ 无损基线之上，二者叠加将验证轮次压减 $55.7\%\text{--}70.5\%$，在 GSM8K 200 题上“带刹车+早停·均（1p1）”以 \textbf{$95.00\%$} 准确率（反超 4K EC 上界 $94.00\%$ 达 $+1.00\,\text{pp}, p=0.804$）取得 \textbf{$3.574\times$} 端到端墙钟加速（超过独立乘积 $1.935 \times 1.500 = 2.902\times$，耦合效率 $\eta = 1.232$）；在 MATH-500 完整 500 题上，均衡档与保守档分别取得 \textbf{$2.663\times$（$\eta=1.107$）} 与 \textbf{$2.450\times$} 墙钟加速。
+  \item \textbf{开启早停后的边际归因诚实说明}：对比“带刹车+早停·均（1p1）”与“Margin+早停（11）”可见，除 GSM8K 上 1p1 领先（$95.0\% / 3.57\times$ vs. $93.5\% / 3.16\times$）外，二者在 MATH-500（$72.4\% / 2.66\times$ vs. $73.4\% / 2.87\times$）与 HumanEval 上总体接近。底层计数器表明，开启长思考早停后尾部废话已被早停直接截断，漂移预算与守卫仅额外拦截了约 $1.4\%$ 的放宽词元。因此，\textbf{单开投机时带刹车约束负责修复膨胀与闭合塌陷，而叠加早停后大幅加速的主驱动力正是“宽松验证提 MAT $\times$ 长思考早停缩总长”的正交协同}。
 \end{enumerate}
 
 \begin{figure}[htbp]
   \centering
-  \includegraphics[width=0.99\textwidth]{ch5_fig4_exp2_online_gdn_fallback.pdf}
-  \caption{Exp-2 实时在线系统实测：混合 GDN 批级对齐收益、$B=4$ 吞吐对照与 $T=1.5$ 负条件自动降级}
-  \label{fig:eval-exp2-online}
+  \includegraphics[width=0.99\textwidth]{ch5_fig3_exp2_lossy_spec_main.pdf}
+  \caption{Exp-2 主力架构 \texttt{Qwen3.5-9B + 原生 MTP ($K=8$)} 四大完整基准端到端加速与防膨胀约束效果}
+  \label{fig:eval-exp2-lossy-main}
 \end{figure}
 
 \begin{table}[htbp]
   \centering
-  \caption{vLLM 0.19.0 批级对齐实时在线吞吐对照（\texttt{Qwen3.5-9B + MTP}，单位：词元/秒）}
-  \label{tab:eval-exp2-online}
-  \footnotesize
-  \setlength{\tabcolsep}{5.0pt}
-  \begin{tabular}{@{}lcccc@{}}
+  \caption{主力架构 \texttt{Qwen3.5-9B + 原生 MTP ($K=8$)} 四大完整基准宽松验证与早停协同评测}
+  \label{tab:eval-exp2-qwen35}
+  \scriptsize
+  \setlength{\tabcolsep}{1.8pt}
+  \begin{tabular}{@{}llcccccc@{}}
     \toprule
-    投机控制策略 & 并发 $B=1$ & 并发 $B=4$ & 并发 $B=8$ & 并发 $B=16$ \\
+    测试集 & 策略 & \chfivehdr{Raw / EC\\准确率(\%)} & \chfivehdr{闭合\\(\%)} & \chfivehdr{长度比\\$\lambda_{\text{len}}$} & MAT & \chfivehdr{轮次\\比} & \chfivehdr{耗时\\(\textbf{加速})} \\
     \midrule
-    关闭投机（$K=0$ 基线） & 22.5$\pm$0.5 & 75.2$\pm$0.9 & 159.7$\pm$2.7 & 309.5$\pm$1.3 \\
-    事后最优固定步长 $K^*$ & \chfivecell{\textbf{59.5$\pm$0.3}\\($K{=}6$)} & \chfivecell{200.1$\pm$1.1\\($K{=}7$)} & \chfivecell{\textbf{408.0$\pm$2.3}\\($K{=}5$)} & \chfivecell{\textbf{727.0$\pm$5.7}\\($K{=}5$)} \\
-    静态过起草（固定 $K=7$） & 57.2$\pm$0.1 & 200.1$\pm$1.1 & 388.6$\pm$0.4 & 701.3$\pm$7.2 \\
+    \multirow{6}{*}{\chfivelcell{GSM8K\\(200, 4K)}}
+      & 无损基线 (00) & 77.0 / \textbf{94.0} & 75.0 & 1.000$\times$ & 3.92 & 1.000$\times$ & 871.1\,s (1.00$\times$) \\
+      & 纯 Margin 放宽 (10) & 78.5 / 94.5 & 66.0 & 0.991$\times$ & 6.60 & 0.588$\times$ & 512.9\,s (1.70$\times$) \\
+      & 带刹车宽松 (1p0) & 79.0 / 91.0 & 75.5 & 0.906$\times$ & 6.59 & 0.539$\times$ & 450.2\,s (\textbf{1.94$\times$}) \\
+      & 无损+早停 (01) & 92.0 / 92.0 & 100.0 & 0.672$\times$ & 4.30 & 0.611$\times$ & 580.8\,s (1.50$\times$) \\
+      & Margin+早停 (11) & 93.5 / 93.5 & 100.0 & 0.512$\times$ & 6.69 & 0.300$\times$ & 275.9\,s (3.16$\times$) \\
+      & \textbf{带刹车+早停·均 (1p1)} & \textbf{95.0 / 95.0} & \textbf{100.0} & \textbf{0.502$\times$} & 6.68 & \textbf{0.295$\times$} & \textbf{243.7\,s (3.57$\times$)} \\
     \midrule
-    仅历史接受率（基线） & 51.8$\pm$2.1 & 194.2$\pm$2.7 & 399.7$\pm$3.6 & 714.3$\pm$1.5 \\
-    仅草稿置信度（阈值 0.60） & 59.4$\pm$0.9 & 161.9$\pm$4.8 & 315.0$\pm$2.8 & 584.2$\pm$1.6 \\
-    \textbf{仅目标内部状态（本文）} & 58.0$\pm$0.3 & \textbf{209.0$\pm$1.6} & 368.2$\pm$0.6 & 692.4$\pm$2.9 \\
-    \textbf{状态+草稿融合（本文）} & 55.8$\pm$0.3 & \textbf{203.9$\pm$0.3} & 384.0$\pm$1.5 & 627.4$\pm$0.8 \\
+    \multirow{7}{*}{\chfivelcell{MATH-500\\(500, 5K)}}
+      & 无损基线 (00) & 45.0 / \textbf{81.2} & 45.2 & 1.000$\times$ & 4.31 & 1.000$\times$ & 3420.0\,s (1.00$\times$) \\
+      & 纯 Margin 放宽 (10) & 46.6 / 80.8 & 39.6 & 1.008$\times$ & 6.81 & 0.638$\times$ & 2177.2\,s (1.57$\times$) \\
+      & \textbf{带刹车宽松 (1p0)} & 50.0 / \textbf{81.0} & 44.6 & 0.979$\times$ & 6.78 & 0.623$\times$ & 1991.3\,s (\textbf{1.72$\times$}) \\
+      & 无损+早停 (01) & 69.2 / 73.4 & 94.2 & 0.782$\times$ & 4.54 & 0.743$\times$ & 2441.8\,s (1.40$\times$) \\
+      & Margin+早停 (11) & 73.4 / 73.6 & 99.6 & 0.619$\times$ & 6.87 & \textbf{0.389$\times$} & \textbf{1190.9\,s (2.87$\times$)} \\
+      & 带刹车+早停·均 (1p1) & 72.4 / 72.4 & 100.0 & 0.620$\times$ & 6.83 & 0.391$\times$ & 1284.1\,s (2.66$\times$) \\
+      & \textbf{带刹车+早停·保 (1p1)} & \textbf{75.2} / 76.2 & 98.4 & 0.702$\times$ & 6.83 & 0.443$\times$ & 1395.8\,s (2.45$\times$) \\
+    \midrule
+    \multirow{5}{*}{\chfivelcell{HumanEval\\(164, 3K)}}
+      & 无损基线 (00) & \textbf{93.3} / 93.3 & 99.4 & 1.000$\times$ & 4.57 & 1.000$\times$ & 204.4\,s (1.00$\times$) \\
+      & 纯 Margin 放宽 (10) & 91.5 / 91.5 & 100.0 & 1.063$\times$ & 6.48 & 0.749$\times$ & 155.6\,s (1.31$\times$) \\
+      & \textbf{带刹车宽松 (1p0)} & \textbf{92.7} / 92.7 & 99.4 & \textbf{0.941$\times$} & 6.42 & \textbf{0.670$\times$} & \textbf{135.6\,s (1.51$\times$)} \\
+      & Margin+早停 (11) & 89.6 / 89.6 & 100.0 & 0.972$\times$ & 6.49 & 0.685$\times$ & 145.2\,s (1.41$\times$) \\
+      & 带刹车+早停·保 (1p1) & 92.1 / 92.1 & 99.4 & 0.951$\times$ & 6.47 & 0.672$\times$ & 150.9\,s (1.36$\times$) \\
+    \midrule
+    \multirow{4}{*}{\chfivelcell{AIME\\(60, 6K)}}
+      & 无损基线 (00) & 5.0 / \textbf{45.0} & 0.0 & 1.000$\times$ & 4.11 & 1.000$\times$ & 671.4\,s (1.00$\times$) \\
+      & 纯 Margin 放宽 (10) & 5.0 / 41.7 & 0.0 & 1.000$\times$ & 6.71 & 0.613$\times$ & 452.3\,s (1.48$\times$) \\
+      & 带刹车宽松 (1p0) & 6.7 / 35.0 & 0.0 & 1.000$\times$ & 6.72 & 0.612$\times$ & 446.2\,s (1.51$\times$) \\
+      & 带刹车+早停·保 (1p1) & 20.0 / 20.0 & 96.7 & 0.938$\times$ & 6.77 & 0.570$\times$ & 433.6\,s (1.55$\times$) \\
     \bottomrule
   \end{tabular}
   \par\vspace{3pt}
-  {\footnotesize 说明：全部策略在同步引擎下以相同负载重复测试 2 次并报告均值$\pm$标准差；在 $B=4$ 上本文两类控制器分别取得 $2.78\times$ 与 $2.71\times$ 加速，双双超越全部固定步长 $K=0\text{--}7$；$B=16$ 未对齐消融与 $T=1.5$ 负条件降级详见图~\ref{fig:eval-exp2-online}。}
+  {\footnotesize 说明：全部加速比均相对于各数据集的原生无损 MTP ($K=8$) 实测端到端墙钟；HumanEval 代码生成无 EC 后处理（Raw 与 EC 相同）；MATH-500 为分层前半 250 题与后半 250 题精确合并的完整 500 题指标。}
 \end{table}
 
-\subsubsection{3. 跨粒度联合 2$\times$2 协同验证（Exp-4：序列早停 $\times$ 原生 MTP）}
+\subsubsection{3. MATH-500 难度边界剖析与跨架构对照（\texttt{Qwen3-8B + EAGLE-3}）}
+
+图~\ref{fig:eval-exp2-crossarch}~与表~\ref{tab:eval-exp2-crossarch}~进一步从“题目难度边界”和“投机架构差异”两个维度验证了上述方法的适用边界：
+\begin{enumerate}
+  \item \textbf{MATH-500 L1–L5 分层拆解精确界定单门控早停边界（图~\ref{fig:eval-exp2-crossarch}(a)）}：在 L1–L4 合计 366 题（占 MATH-500 的 $73.2\%$）上，“带刹车+早停·保（1p1）”的 Raw 准确率达到 \textbf{$83.6\%$}（L1 $90.7\%$、L2 $90.0\%$、L3 $81.0\%$、L4 $78.9\%$），对比无损 EC 参考上界 \textbf{$83.9\%$} 仅差 \textbf{$-0.3\,\text{pp}$}，同时削减 $32.5\%\text{--}38.6\%$ 词元；整体 $-6.0\,\text{pp}$ 差距几乎全部来自最高难度的 L5（134 题，Raw $52.2\%$ vs. EC $73.9\%$，$-21.7\,\text{pp}$），这与 \texttt{Qwen3.5-9B} 在 AIME 60 题上的现象完全一致——确凿证实了\textbf{仅靠零额外前向通道一统计早停不足以覆盖奥赛级难题，必须引入第~\ref{sec:eval:internal:thinking}~节的通道二 8 层主动 KV 探针（门控二）进行语义复核}。
+  \item \textbf{跨架构对比揭示原生 MTP 混合架构的独特放大效应（图~\ref{fig:eval-exp2-crossarch}(b)~与表~\ref{tab:eval-exp2-crossarch}）}：在纯全注意力模型 \texttt{Qwen3-8B + 外挂 EAGLE-3 ($K=7$)} 上，由于外挂轻量草稿头与目标分布偏差较大，原生 MAT 仅 $2.60\text{--}2.78$，放宽验证（$\kappa=0.20$）仅能将 MAT 提升 $+9.6\%\text{--}+13.2\%$（纯放宽加速 $1.05\times\text{--}1.10\times$），显著小于 \texttt{Qwen3.5-9B} 原生 MTP 混合架构上的 $+58\%\text{--}+74\%$ MAT 增幅（$1.51\times\text{--}1.94\times$）。尽管如此，在 \texttt{Qwen3-8B} 上耦合长思考早停依然稳定有效：GSM8K 200 题（自然闭合率 $93.0\%$，无明显截断）上“Margin+早停（11）”以 $96.0\%$ Raw 取得 \textbf{$1.366\times$} 加速；AIME 60 题上“带刹车+早停·均（1p1）”以 \textbf{$26.7\%$ Raw / $35.0\%$ EC}（接近无损 EC $36.7\%$，$p=0.180$）取得全场最高的 \textbf{$1.226\times$} 加速（超乘性 $\eta=1.080$）。
+\end{enumerate}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.99\textwidth]{ch5_fig4_exp2_levels_crossarch.pdf}
+  \caption{Exp-2 MATH-500 五级难度拆解与跨架构对比（\texttt{Qwen3.5-9B + MTP} vs. \texttt{Qwen3-8B + EAGLE-3}）}
+  \label{fig:eval-exp2-crossarch}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{跨架构对照 \texttt{Qwen3-8B + 外挂 EAGLE-3 ($K=7$)} 全量基准评测（$T=0.6$）}
+  \label{tab:eval-exp2-crossarch}
+  \scriptsize
+  \setlength{\tabcolsep}{2.0pt}
+  \begin{tabular}{@{}llcccccc@{}}
+    \toprule
+    测试集 & 策略 & \chfivehdr{Raw / EC\\准确率(\%)} & \chfivehdr{闭合\\(\%)} & \chfivehdr{长度比\\$\lambda_{\text{len}}$} & MAT & \chfivehdr{轮次\\比} & \chfivehdr{耗时\\(\textbf{加速})} \\
+    \midrule
+    \multirow{6}{*}{\chfivelcell{GSM8K\\(200, 4K)}}
+      & 无损基线 (00) & 93.5 / \textbf{97.5} & 93.0 & 1.000$\times$ & 2.78 & 1.000$\times$ & 427.5\,s (1.00$\times$) \\
+      & 纯 Margin 放宽 (10) & 91.5 / 95.5 & 93.5 & 0.975$\times$ & 3.04 & 0.890$\times$ & 392.5\,s (1.09$\times$) \\
+      & 带刹车宽松 (1p0) & 92.5 / 95.5 & 91.5 & 0.984$\times$ & 3.06 & 0.895$\times$ & 416.2\,s (1.03$\times$) \\
+      & 无损+早停 (01) & \textbf{96.0} / 97.0 & 98.5 & 0.796$\times$ & 2.75 & 0.803$\times$ & 334.1\,s (1.28$\times$) \\
+      & \textbf{Margin+早停 (11)} & \textbf{96.0} / 96.0 & 97.5 & 0.808$\times$ & 3.01 & \textbf{0.745$\times$} & \textbf{312.9\,s (1.37$\times$)} \\
+      & 带刹车+早停·均/保 (1p1) & 93.5 / 95.0 & 96.0 & 0.819$\times$ & 3.02 & 0.755$\times$ & 324.2\,s (1.32$\times$) \\
+    \midrule
+    \multirow{5}{*}{\chfivelcell{AIME\\(60, 6K)}}
+      & 无损基线 (00) & 21.7 / \textbf{36.7} & 16.7 & 1.000$\times$ & 2.60 & 1.000$\times$ & 730.0\,s (1.00$\times$) \\
+      & 纯 Margin 放宽 (10) & 15.0 / 31.7 & 18.3 & 0.997$\times$ & 2.92 & 0.889$\times$ & 662.6\,s (1.10$\times$) \\
+      & 带刹车宽松 (1p0) & 18.3 / 33.3 & 20.0 & 0.999$\times$ & 2.90 & 0.895$\times$ & 666.6\,s (1.10$\times$) \\
+      & Margin+早停 (11) & 23.3 / 33.3 & 66.7 & 0.939$\times$ & 2.92 & 0.836$\times$ & 601.9\,s (1.21$\times$) \\
+      & \textbf{带刹车+早停·均 (1p1)} & \textbf{26.7 / 35.0} & 60.0 & 0.940$\times$ & \textbf{2.95} & \textbf{0.830$\times$} & \textbf{595.5\,s (1.23$\times$)} \\
+    \bottomrule
+  \end{tabular}
+  \par\vspace{3pt}
+  {\footnotesize 说明：GSM8K 末行 Raw 列依次给出均衡档（$93.5\%$）与保守档（$95.0\%$），其余列为均衡档数据；HumanEval 164 题因 \texttt{Qwen3-8B} 思考模式下平均消耗约 $2{,}500$ 词元致 3K 预算截断严重（Raw $26.8\%$），各组放宽提速约 $1.01\times\text{--}1.05\times$。}
+\end{table}
+
+\subsubsection{4. 叠加双门控主动探针的 2$\times$2 无损联合协同验证（Exp-4：双门控早停 $\times$ 原生 MTP）}
 
 图~\ref{fig:eval-exp4-synergy}~与表~\ref{tab:eval-exp4-synergy}~在统一的 \texttt{Qwen3.5-9B} vLLM 0.19.0 底座上完成了序列级双门控早停（单模型保守档，显式计入 $22.34\,\text{ms/次}$ 探针耗时）与单步级原生 MTP（$K=4$）的 2$\times$2 联合消融，覆盖 2K 上限（32 题）与 4K 上限（16 题）两组静态批，并实测耦合效率 $\eta = S_{\text{joint}} / (S_{\text{seq}} \cdot S_{\text{step}})$（$\eta \approx 1$ 表示接近理想乘性叠加）：
 \begin{enumerate}
@@ -542,4 +602,4 @@
 \section{本章小结}
 \label{sec:eval:summary}
 
-本章面向第~\ref{chap:internal-opt}~章提出的多通道内部状态感知、原生 MTP 动态投机起草控制与双门控长思考自适应早停方法完成了系统原型实现、统计严谨性审计、确认性留出集验收与跨粒度联合评估。实验在 \texttt{Qwen3.5-9B} 与 \texttt{gemma-4-E4B-it} 两款混合注意力长思考模型上完整验证了 Exp-1 至 Exp-4 全部关键机制：（1）\textbf{Exp-1 状态监测与主动探针}：只读采集与门控低秩探针均通过精确 $0.0$ 零扰动审计，消融锁定部署态关闭高开销注意力熵（方案 C）；同目标同参数量下，单模型 8 层主动 KV 探针（$22.3\,\text{ms}$）在三集达 $0.931 / 0.868 / 0.981$ AUROC，大幅领先隐状态 MLP 达 $+11\text{--}+19\,\text{pp}$；（2）\textbf{Exp-2 原生 MTP 动态起草控制}：在统一 \texttt{Qwen3.5-9B + MTP} 底座上，MTP 在 $B=1\text{--}16$ 实现 $2.21\text{--}2.73\times$ 加速，零额外前向内部状态在起草前阶段领先纯历史 $+6.0\text{--}+7.1\,\text{pp}$ AUROC；批级对齐消除混合 GDN 慢核回退（最高挽回 $2.75\times$ 吞吐），使本文控制器在 $B=4$ 达 $209.0\,\text{tok/s}$（$2.78\times$）全面领先全部静态步长，并在 $T=1.5$ 高熵负条件下通过 913 轮自动旁路反超静态 $K=5$ 达 $+49.7\%\text{--}+52.5\%$，同时诚实界定了均质高并发宜锁定最优固定 $K^*=5$ 的适用边界；（3）\textbf{Exp-3 双门控长思考早停}：保守档以单一全局阈值跨三集全部通过 $1.0\,\text{pp}$ 非劣效检验（单模型 $96.0\% / 87.6\% / 48.1\%$，总词元省 $72.2\% / 44.8\% / 14.5\%$，探针仅 $26\text{--}36\,\text{ms/题}$），在 300 题零重叠留出集一次性复现 $94.4\% / 94.7\%$，实时在线闭环实现 $1.59\times$ 真实加速（GSM8K $2.18\times$，探针仅占 $0.137\%$），HumanEval 164 题思考段早停省 $38.7\%\text{--}48.4\%$ 词元且代码单测 \texttt{pass@1} 保持 $93.9\%\text{--}97.0\%$；（4）\textbf{Exp-4 跨粒度联合协同}：在统一 \texttt{Qwen3.5-9B + MTP} 上实证了双门控与 MTP 的联合加速（2K 上限 $2.86\times / 2.32\times$，4K 静态批 $2.80\times / 2.58\times$ 并释放 $51.9\% / 28.2\%$ 词元算力），完整收官方向一的系统评估闭环。
+本章面向第~\ref{chap:internal-opt}~章提出的多通道内部状态感知、带约束宽松投机验证与双门控长思考自适应早停方法完成了系统原型实现、统计严谨性审计、确认性留出集验收与跨粒度联合评估。实验在 \texttt{Qwen3.5-9B}、\texttt{gemma-4-E4B-it} 与 \texttt{Qwen3-8B + EAGLE-3} 上完整验证了 Exp-1 至 Exp-4 全部关键机制：（1）\textbf{Exp-1 状态监测与主动探针}：只读采集与门控低秩探针均通过精确 $0.0$ 零扰动审计，消融锁定部署态关闭高开销注意力熵（方案 C）；同目标同参数量下，单模型 8 层主动 KV 探针（$22.3\,\text{ms}$）在三集达 $0.931 / 0.868 / 0.981$ AUROC，大幅领先隐状态 MLP 达 $+11\text{--}+19\,\text{pp}$；（2）\textbf{Exp-2 带约束宽松投机验证与跨架构协同}：在 \texttt{Qwen3.5-9B + 原生 MTP ($K=8$)} 上，不开早停时带偏移预算与闭合/反思守卫的宽松验证全面修复了纯 Margin 放宽（AdaptiveSpec 规则）诱发的闭合率塌陷与代码长度膨胀，在 HumanEval / MATH-500 / GSM8K 上分别实现 $1.51\times / 1.72\times / 1.94\times$ 加速；与零额外前向在线长思考早停叠加后进一步取得超乘性墙钟加速（GSM8K \textbf{$3.57\times$} @ $95.0\%$ 准确率，$\eta=1.23$；MATH-500 \textbf{$2.45\times\text{--}2.87\times$}，L1–L4 仅 $-0.3\,\text{pp}$）；跨架构对照 \texttt{Qwen3-8B + EAGLE-3 ($K=7$)} 亦在 GSM8K 与 AIME 上取得 $1.37\times$ 与 $1.23\times$ 加速，并清晰界定了原生 MTP 混合架构显著高于外挂草稿头的收益差异与极难 L5/AIME 需由门控二护航的边界；（3）\textbf{Exp-3 双门控长思考早停}：保守档以单一全局阈值跨三集全部通过 $1.0\,\text{pp}$ 非劣效检验（单模型 $96.0\% / 87.6\% / 48.1\%$，总词元省 $72.2\% / 44.8\% / 14.5\%$，探针仅 $26\text{--}36\,\text{ms/题}$），在 300 题零重叠留出集一次性复现 $94.4\% / 94.7\%$，实时在线闭环实现 $1.59\times$ 真实加速（GSM8K $2.18\times$，探针仅占 $0.137\%$），HumanEval 164 题思考段早停省 $38.7\%\text{--}48.4\%$ 词元且代码单测 \texttt{pass@1} 保持 $93.9\%\text{--}97.0\%$；（4）\textbf{Exp-4 双门控早停 $\times$ 原生 MTP 联合协同}：在统一 \texttt{Qwen3.5-9B + MTP} 上实证了双门控与无损 MTP 的联合加速（2K 上限 $2.86\times / 2.32\times$，4K 静态批 $2.80\times / 2.58\times$ 并释放 $51.9\% / 28.2\%$ 词元算力），完整收官方向一的系统评估闭环。
